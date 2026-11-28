@@ -1,13 +1,20 @@
 import React, { useEffect, useState } from "react";
 
-const STAGES = [
+const TEXT_STAGES = [
   { label: "Checking topic & finding sources", detail: "Decisions API + Tavily" },
   { label: "Planning parts & citations", detail: "Gemini 4 Hydrogen" },
   { label: "Drawing vector SVG layers", detail: "F13 Espresso" },
 ];
 
-export default function LoadingView({ topic, parentPath }) {
+const PHOTO_STAGES = [
+  { label: "Checking photo with multimodal gate", detail: "Gemini Decision 1" },
+  { label: "Mapping clickable part boxes on your image", detail: "Gemini 4 Hydrogen" },
+  { label: "Attaching grounded web citations", detail: "Tavily + SVG Overlay" },
+];
+
+export default function LoadingView({ topic, parentPath, isPhoto = false, previewUrl = "" }) {
   const [elapsedSec, setElapsedSec] = useState(0);
+  const stages = isPhoto ? PHOTO_STAGES : TEXT_STAGES;
 
   useEffect(() => {
     setElapsedSec(0);
@@ -102,16 +109,36 @@ export default function LoadingView({ topic, parentPath }) {
               </div>
             </div>
 
+            {isPhoto && previewUrl && (
+              <div className="mb-space-md p-1.5 rounded-xl bg-surface-container-low border border-outline-variant/35 shadow-sm flex items-center gap-space-sm w-full">
+                <img
+                  src={previewUrl}
+                  alt="Uploaded diagram source"
+                  className="w-16 h-16 rounded-lg object-cover bg-white border border-outline-variant/25 flex-shrink-0"
+                />
+                <div className="min-w-0 text-left">
+                  <span className="font-label-sm text-label-sm uppercase tracking-wider text-primary font-semibold block">
+                    Reading Uploaded Image
+                  </span>
+                  <span className="font-body-sm text-body-sm text-on-surface-variant truncate block">
+                    {topic}
+                  </span>
+                </div>
+              </div>
+            )}
+
             <h2 className="font-headline-sm text-headline-sm text-on-surface tracking-tight text-center mb-space-xs">
-              Drawing &ldquo;{topic}&rdquo;…
+              {isPhoto ? "Turning photo into an interactive diagram…" : <>Drawing &ldquo;{topic}&rdquo;…</>}
             </h2>
             <p className="font-body-sm text-body-sm text-on-surface-variant text-center mb-space-lg max-w-xs">
-              New SVG diagrams take 10–60 seconds while Espresso renders clean vector layers. Revisiting any explored path is instant.
+              {isPhoto
+                ? "Gemini 4 maps interactive bounding boxes directly onto your uploaded figure and grounds every part with citations."
+                : "New SVG diagrams take 10–60 seconds while Espresso renders clean vector layers. Revisiting any explored path is instant."}
             </p>
 
             {/* Pipeline Steps */}
             <div className="w-full flex flex-col gap-space-sm mb-space-lg">
-              {STAGES.map((stage, idx) => {
+              {stages.map((stage, idx) => {
                 const done = idx < activeStage;
                 const active = idx === activeStage;
                 return (

@@ -1,4 +1,5 @@
 """POST /diagram: gate -> sources -> plan -> SVG -> locate & point clickable labels."""
+import asyncio
 import logging
 import time
 from collections import OrderedDict
@@ -6,10 +7,22 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
-from . import config, espresso, gate, locator, part_detail, planner, sources, svg_tools, what_if
+from . import (
+    config,
+    espresso,
+    gate,
+    locator,
+    part_detail,
+    planner,
+    sources,
+    svg_tools,
+    vision_planner,
+    vocal_tour,
+    what_if,
+)
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -27,6 +40,12 @@ class DiagramRequest(BaseModel):
     parent_path: list[str] = Field(default_factory=list, max_length=12)
 
 
+class PhotoDiagramRequest(BaseModel):
+    image_base64: str = Field(min_length=20, max_length=5_600_000)
+    mime_type: str = Field(default="image/jpeg", max_length=40)
+    hint: str = Field(default="", max_length=120)
+
+
 class WhatIfRequest(BaseModel):
     part: str = Field(min_length=1, max_length=120)
     path: list[str] = Field(min_length=1, max_length=12)
@@ -38,13 +57,35 @@ class PartDetailRequest(BaseModel):
     path: list[str] = Field(min_length=1, max_length=12)
 
 
+class VocalTourPartInput(BaseModel):
+    index: int = Field(ge=0, le=50)
+    label: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=1200)
+
+
+class VocalTourScriptRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=160)
+    summary: str = Field(default="", max_length=1200)
+    path: list[str] = Field(min_length=1, max_length=12)
+    parts: list[VocalTourPartInput] = Field(min_length=1, max_length=24)
+
+
+class VocalTourSpeechRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=1200)
+    voice_id: str | None = Field(default=None, max_length=40)
+
+
 # Tiny in-memory LRU cache: clicking back to a part you've seen is instant,
 # and repeated demo clicks don't burn API quota. Resets when the server restarts.
 _cache: OrderedDict[str, dict] = OrderedDict()
+_photo_cache: OrderedDict[str, dict] = OrderedDict()
 _what_if_cache: OrderedDict[str, dict] = OrderedDict()
 _part_detail_cache: OrderedDict[str, dict] = OrderedDict()
+_vocal_script_cache: OrderedDict[str, dict] = OrderedDict()
+_vocal_audio_cache: OrderedDict[str, bytes] = OrderedDict()
 _raw_svg_hashes: dict[str, str] = {}
 CACHE_SIZE = 200
+AUDIO_CACHE_SIZE = 120
 
 
 def _build_search_query(topic: str, path: list[str]) -> str:
@@ -90,7 +131,7 @@ async def diagram(req: DiagramRequest):
     if not diagrammable:
         raise HTTPException(
             400,
-            "That doesn't look like a diagrammable topic. Try an object, organ, machine, or process (e.g. 'human heart' or 'jet engine').",
+            "Please enter a concrete physical thing with distinct parts—like an organ, cell, plant, or machine (e.g. 'human heart', 'plant cell', or 'turbofan jet engine').",
         )
 
     t_tavily = time.perf_counter()
@@ -114,68 +155,82 @@ async def diagram(req: DiagramRequest):
     parent_key = " > ".join(path).lower() if path else ""
     parent_hash = _raw_svg_hashes.get(parent_key, "")
 
-    t_espresso = time.perf_counter()
-    try:
-        try:
-            svg = await espresso.draw(plan.espresso_prompt)
-        except espresso.EspressoError as e:
-            if e.code != "unsupported_request":
-                raise
-            domain_phrase = f"{plan.title}" if path else topic
-            svg = await espresso.draw(
-                f"clean minimalist flat-vector textbook cross-section diagram of {domain_phrase}, distinct colored parts, white background"
-            )
-    except espresso.EspressoError as e:
-        raise HTTPException(502, f"Espresso failed: {e.code}")
-
-    clean_svg = svg_tools.sanitize(svg)
-    raw_hash = svg_tools.raw_svg_fingerprint(clean_svg)
-    duplicated_parent = bool(parent_hash and raw_hash == parent_hash)
-
-    # If Espresso returned the exact same SVG as the parent layer, retry once with an isolated close-up prompt
-    if duplicated_parent:
-        retry_prompt = (
-            plan.closeup_prompt.strip()
-            if plan.closeup_prompt and plan.closeup_prompt.strip()
-            else f"isolated close-up technical cross-section schematic of {plan.title} showing {', '.join(labels[:5])}, detail view only, white background"
-        )
-        try:
-            retry_svg = svg_tools.sanitize(await espresso.draw(retry_prompt))
-            retry_hash = svg_tools.raw_svg_fingerprint(retry_svg)
-            clean_svg = retry_svg
-            raw_hash = retry_hash
-            duplicated_parent = retry_hash == parent_hash
-        except espresso.EspressoError:
-            pass
-
-    espresso_ms = int((time.perf_counter() - t_espresso) * 1000)
-
-    svg, svg_labels, in_svg, extra_native_labels = svg_tools.tag_native_parts(
-        clean_svg,
-        labels,
-        promote_unplanned=True,
-        diagram_topic=topic,
-    )
-
-    # Locate exact (anchor_x, anchor_y) points inside the SVG for any planned parts Espresso didn't label
-    missing = [(i, label) for i, label in enumerate(labels) if i not in in_svg]
+    espresso_ms = 0
     locate_ms = 0
-    locate_context = f"{plan.title} ({' > '.join(path + [topic])})" if path else plan.title
-    if missing:
-        t_locate = time.perf_counter()
-        anchors = await locator.locate_missing_parts(locate_context, svg, missing)
+    missing: list[tuple[int, str]] = []
+    extra_native_labels: list[str] = []
+    duplicated_parent = False
+
+    if getattr(plan, "diagram_kind", "physical") == "schematic":
+        # Computational / ML / block-architecture diagrams render directly as clean vector schematics
+        # instead of F13 Espresso (which is trained strictly on physical objects).
+        svg = svg_tools.build_schematic_svg(plan.title, plan.parts, getattr(plan, "edges", []))
+        raw_hash = svg_tools.raw_svg_fingerprint(svg)
+        in_svg = set(range(len(plan.parts)))
+        svg_labels = list(labels)
+    else:
+        t_espresso = time.perf_counter()
+        try:
+            try:
+                svg = await espresso.draw(plan.espresso_prompt)
+            except espresso.EspressoError as e:
+                if e.code != "unsupported_request":
+                    raise
+                domain_phrase = f"{plan.title}" if path else topic
+                svg = await espresso.draw(
+                    f"clean minimalist flat-vector textbook cross-section diagram of {domain_phrase}, distinct colored parts, white background"
+                )
+        except espresso.EspressoError as e:
+            raise HTTPException(502, f"Espresso failed: {e.code}")
+
+        clean_svg = svg_tools.sanitize(svg)
+        raw_hash = svg_tools.raw_svg_fingerprint(clean_svg)
+        duplicated_parent = bool(parent_hash and raw_hash == parent_hash)
+
+        # If Espresso returned the exact same SVG as the parent layer, retry once with an isolated close-up prompt
         if duplicated_parent:
-            svg = svg_tools.zoom_viewbox_to_anchors(svg, anchors)
-        svg = svg_tools.inject_pointed_labels(svg, anchors)
-        for idx, label in missing:
-            in_svg.add(idx)
-            svg_labels.append(label)
-        locate_ms = int((time.perf_counter() - t_locate) * 1000)
+            retry_prompt = (
+                plan.closeup_prompt.strip()
+                if plan.closeup_prompt and plan.closeup_prompt.strip()
+                else f"isolated close-up technical cross-section schematic of {plan.title} showing {', '.join(labels[:5])}, detail view only, white background"
+            )
+            try:
+                retry_svg = svg_tools.sanitize(await espresso.draw(retry_prompt))
+                retry_hash = svg_tools.raw_svg_fingerprint(retry_svg)
+                clean_svg = retry_svg
+                raw_hash = retry_hash
+                duplicated_parent = retry_hash == parent_hash
+            except espresso.EspressoError:
+                pass
+
+        espresso_ms = int((time.perf_counter() - t_espresso) * 1000)
+
+        svg, svg_labels, in_svg, extra_native_labels = svg_tools.tag_native_parts(
+            clean_svg,
+            labels,
+            promote_unplanned=True,
+            diagram_topic=topic,
+        )
+
+        # Locate exact (anchor_x, anchor_y) points inside the SVG for any planned parts Espresso didn't label
+        missing = [(i, label) for i, label in enumerate(labels) if i not in in_svg]
+        locate_context = f"{plan.title} ({' > '.join(path + [topic])})" if path else plan.title
+        if missing:
+            t_locate = time.perf_counter()
+            anchors = await locator.locate_missing_parts(locate_context, svg, missing)
+            if duplicated_parent:
+                svg = svg_tools.zoom_viewbox_to_anchors(svg, anchors)
+            svg = svg_tools.inject_pointed_labels(svg, anchors)
+            for idx, label in missing:
+                in_svg.add(idx)
+                svg_labels.append(label)
+            locate_ms = int((time.perf_counter() - t_locate) * 1000)
 
     total_ms = int((time.perf_counter() - t0) * 1000)
     logger.info(
-        "diagram topic=%r total=%dms (gate=%d tavily=%d plan=%d espresso=%d locate=%d missing=%d promoted_svg=%d dup_zoom=%s)",
+        "diagram topic=%r kind=%s total=%dms (gate=%d tavily=%d plan=%d espresso=%d locate=%d missing=%d promoted_svg=%d dup_zoom=%s)",
         topic,
+        getattr(plan, "diagram_kind", "physical"),
         total_ms,
         gate_ms,
         tavily_ms,
@@ -236,6 +291,141 @@ async def diagram(req: DiagramRequest):
     if len(_cache) > CACHE_SIZE:
         evicted_key, _ = _cache.popitem(last=False)
         _raw_svg_hashes.pop(evicted_key, None)
+    return result
+
+
+def _match_sources_for_part(label: str, desc: str, found: list[dict]) -> list[dict]:
+    if not found:
+        return []
+    label_low = label.lower()
+    words = [w for w in label_low.split() if len(w) >= 4]
+    matched = []
+    for s in found:
+        hay = f"{s.get('title', '')} {s.get('content', '')}".lower()
+        if label_low in hay or any(w in hay for w in words):
+            matched.append({"title": s["title"], "url": s["url"]})
+    if matched:
+        return matched[:3]
+    _ = desc
+    return [{"title": s["title"], "url": s["url"]} for s in found[:2]]
+
+
+@app.post("/diagram-from-image")
+async def diagram_from_image(req: PhotoDiagramRequest):
+    t0 = time.perf_counter()
+    try:
+        clean_b64, actual_mime, img_hash, img_w, img_h = vision_planner.validate_and_normalize_image(
+            req.image_base64, req.mime_type
+        )
+    except vision_planner.ImageValidationError as e:
+        raise HTTPException(400, str(e))
+
+    clean_hint = req.hint.strip()[:120]
+    photo_key = f"v2::{img_hash}::{clean_hint.lower()}"
+    if photo_key in _photo_cache:
+        _photo_cache.move_to_end(photo_key)
+        return _photo_cache[photo_key]
+
+    t_gate = time.perf_counter()
+    try:
+        diagrammable = await gate.is_image_diagrammable(clean_b64, actual_mime, clean_hint)
+    except Exception as e:
+        raise HTTPException(502, f"Image check failed: {e}")
+    gate_ms = int((time.perf_counter() - t_gate) * 1000)
+
+    if not diagrammable:
+        raise HTTPException(
+            400,
+            "That photo doesn't show a recognizable diagram, slide, sketch, or physical structure. "
+            "Try uploading a textbook figure, paper diagram, whiteboard sketch, organ, cell, or machine.",
+        )
+
+    t_plan = time.perf_counter()
+    try:
+        plan = await vision_planner.plan_from_image(clean_b64, actual_mime, clean_hint)
+    except Exception as e:
+        raise HTTPException(502, f"Photo analysis failed: {e}")
+    plan_ms = int((time.perf_counter() - t_plan) * 1000)
+
+    topic = plan.topic.strip() or plan.title.strip()
+    search_q = plan.search_query.strip() or f"{topic}, diagram and main components explained"
+
+    t_tavily = time.perf_counter()
+    try:
+        found = await sources.search(search_q)
+    except Exception:
+        found = []
+    tavily_ms = int((time.perf_counter() - t_tavily) * 1000)
+
+    # Preserve the student's exact uploaded image and overlay interactive bounding-box hotspots + clickable pills
+    svg = svg_tools.build_photo_svg(
+        image_b64=clean_b64,
+        mime_type=actual_mime,
+        img_w=img_w,
+        img_h=img_h,
+        parts=[
+            {"index": i, "label": p.label, "box_2d": p.box_2d}
+            for i, p in enumerate(plan.parts)
+        ],
+    )
+    raw_hash = img_hash
+    svg_labels = [p.label for p in plan.parts]
+    matched_from_photo = [p.label for p in plan.parts if p.from_image_label]
+
+    parts_payload = [
+        {
+            "index": i,
+            "label": p.label,
+            "description": p.description,
+            "lazy": False,
+            "from_photo": p.from_image_label,
+            "sources": _match_sources_for_part(p.label, p.description, found),
+            "in_svg": True,
+            "dive_deeper": {"topic": p.label, "parent_path": [topic]},
+        }
+        for i, p in enumerate(plan.parts)
+    ]
+
+    result = {
+        "topic": topic,
+        "path": [topic],
+        "title": plan.title,
+        "summary": plan.summary,
+        "svg": svg,
+        "parts": parts_payload,
+        "svg_labels": svg_labels,
+        "sources": [{"title": s["title"], "url": s["url"]} for s in found],
+        "photo_origin": {
+            "detected_topic": topic,
+            "matched_labels_count": len(matched_from_photo),
+            "matched_labels": matched_from_photo,
+        },
+    }
+
+    total_ms = int((time.perf_counter() - t0) * 1000)
+    logger.info(
+        "diagram-from-image topic=%r size=%dx%d total=%dms (gate=%d plan=%d tavily=%d parts=%d)",
+        topic,
+        img_w,
+        img_h,
+        total_ms,
+        gate_ms,
+        plan_ms,
+        tavily_ms,
+        len(parts_payload),
+    )
+
+    topic_key = topic.lower()
+    _cache[topic_key] = result
+    _raw_svg_hashes[topic_key] = raw_hash
+    if len(_cache) > CACHE_SIZE:
+        evicted_key, _ = _cache.popitem(last=False)
+        _raw_svg_hashes.pop(evicted_key, None)
+
+    _photo_cache[photo_key] = result
+    if len(_photo_cache) > CACHE_SIZE:
+        _photo_cache.popitem(last=False)
+
     return result
 
 
@@ -348,4 +538,91 @@ async def part_detail_endpoint(req: PartDetailRequest):
     if len(_part_detail_cache) > CACHE_SIZE:
         _part_detail_cache.popitem(last=False)
     return payload
+
+
+@app.post("/vocal-tour/script")
+async def vocal_tour_script_endpoint(req: VocalTourScriptRequest):
+    if not vocal_tour.has_api_key():
+        raise HTTPException(
+            503,
+            "Missing GRADIUM_API_KEY in backend/.env. Paste your Gradium API key into backend/.env and click again.",
+        )
+
+    t0 = time.perf_counter()
+    path = [p.strip()[:120] for p in req.path if p.strip()]
+    parts_dicts = [
+        {"index": p.index, "label": p.label.strip(), "description": p.description.strip()}
+        for p in req.parts
+        if p.label.strip()
+    ]
+    if not parts_dicts:
+        raise HTTPException(400, "Diagram has no parts to narrate.")
+
+    sig = "|".join(f"{p['index']}:{p['label'].lower()}" for p in parts_dicts)
+    cache_key = f"v3::{' > '.join(path).lower()} :: {sig}"
+    if cache_key in _vocal_script_cache:
+        _vocal_script_cache.move_to_end(cache_key)
+        return _vocal_script_cache[cache_key]
+
+    try:
+        script = await vocal_tour.generate_script(
+            title=req.title.strip(),
+            summary=req.summary.strip(),
+            path=path,
+            parts=parts_dicts,
+        )
+    except Exception as e:
+        raise HTTPException(502, f"Vocal walkthrough script failed: {e}")
+
+    logger.info(
+        "vocal-tour-script path=%r parts=%d total=%dms",
+        path,
+        len(parts_dicts),
+        int((time.perf_counter() - t0) * 1000),
+    )
+
+    _vocal_script_cache[cache_key] = script
+    if len(_vocal_script_cache) > CACHE_SIZE:
+        _vocal_script_cache.popitem(last=False)
+    return script
+
+
+@app.post("/vocal-tour/speech")
+async def vocal_tour_speech_endpoint(req: VocalTourSpeechRequest):
+    text = req.text.strip()
+    if not text:
+        raise HTTPException(400, "Speech text cannot be empty.")
+
+    if not vocal_tour.has_api_key():
+        raise HTTPException(
+            503,
+            "Missing GRADIUM_API_KEY in backend/.env. Paste your Gradium API key into backend/.env and click again.",
+        )
+
+    resolved_voice = vocal_tour.resolve_voice_id(req.voice_id)
+    audio_key = f"{resolved_voice}::{text}"
+    if audio_key in _vocal_audio_cache:
+        _vocal_audio_cache.move_to_end(audio_key)
+        return Response(content=_vocal_audio_cache[audio_key], media_type="audio/wav")
+
+    t0 = time.perf_counter()
+    try:
+        wav_bytes = await vocal_tour.synthesize_wav(text, voice_id=resolved_voice)
+    except vocal_tour.GradiumConfigError as e:
+        raise HTTPException(503, str(e))
+    except Exception as e:
+        raise HTTPException(502, f"Gradium voice synthesis failed: {e}")
+
+    logger.info(
+        "vocal-tour-speech chars=%d bytes=%d total=%dms",
+        len(text),
+        len(wav_bytes),
+        int((time.perf_counter() - t0) * 1000),
+    )
+
+    _vocal_audio_cache[audio_key] = wav_bytes
+    if len(_vocal_audio_cache) > AUDIO_CACHE_SIZE:
+        _vocal_audio_cache.popitem(last=False)
+    return Response(content=wav_bytes, media_type="audio/wav")
+
 

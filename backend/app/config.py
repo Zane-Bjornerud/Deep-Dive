@@ -23,6 +23,11 @@ ESPRESSO_API_KEY = _require("ESPRESSO_API_KEY")
 GEMINI_API_KEY = _require("GEMINI_API_KEY")
 TAVILY_API_KEY = _require("TAVILY_API_KEY")
 
+# Gradium TTS settings (checked on-demand so the rest of the API still boots before key is pasted)
+GRADIUM_API_KEY = os.environ.get("GRADIUM_API_KEY", "").strip()
+GRADIUM_VOICE_ID = _env("GRADIUM_VOICE_ID", "LFZvm12tW_z0xfGo")
+GRADIUM_BASE_URL = os.environ.get("GRADIUM_BASE_URL", "").strip()
+
 # Right-sized Gemini model per job, each overridable via environment variable.
 MODEL_IDS = {
     "gate": _env("GEMINI_GATE_MODEL", "gemini-decision-1"),

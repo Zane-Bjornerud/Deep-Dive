@@ -3,3 +3,4 @@ uvicorn[standard]==0.32.*
 httpx==0.28.*
 google-genai>=3.5.0
 python-dotenv==1.0.*
+gradium>=0.6.5

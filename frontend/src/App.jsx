@@ -1,5 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
-import { cacheKeyFor, fetchDiagram, fetchPartDetail } from "./api";
+import {
+  cacheKeyFor,
+  compressImageFile,
+  fetchDiagram,
+  fetchDiagramFromImage,
+  fetchPartDetail,
+} from "./api";
 import ExplorerView from "./components/ExplorerView";
 import Header from "./components/Header";
 import HomeView from "./components/HomeView";
@@ -75,6 +81,42 @@ export default function App() {
     } catch (err) {
       if (reqId !== requestIdRef.current) return;
       setError(err instanceof Error ? err.message : "Failed to generate diagram.");
+    } finally {
+      if (reqId === requestIdRef.current) {
+        setLoadingTarget(null);
+      }
+    }
+  };
+
+  const handleExploreImage = async (file, hint = "") => {
+    if (!file) return;
+    setError("");
+
+    const reqId = ++requestIdRef.current;
+    try {
+      const compressed = await compressImageFile(file);
+      if (reqId !== requestIdRef.current) return;
+
+      const cleanHint = (hint || "").trim();
+      setLoadingTarget({
+        topic: cleanHint || compressed.fileName || "Uploaded Photo",
+        parentPath: [],
+        isPhoto: true,
+        previewUrl: compressed.previewDataUrl,
+      });
+
+      const data = await fetchDiagramFromImage({
+        imageBase64: compressed.base64,
+        mimeType: compressed.mimeType,
+        hint: cleanHint,
+      });
+      const canonicalKey = cacheKeyFor(data.topic, data.path.slice(0, -1));
+      cacheRef.current.set(canonicalKey, data);
+      if (reqId !== requestIdRef.current) return;
+      activateDiagram(data);
+    } catch (err) {
+      if (reqId !== requestIdRef.current) return;
+      setError(err instanceof Error ? err.message : "Failed to turn photo into a diagram.");
     } finally {
       if (reqId === requestIdRef.current) {
         setLoadingTarget(null);
@@ -250,7 +292,12 @@ export default function App() {
 
       <main className="w-full pt-16 flex-1 bg-surface">
         {loadingTarget ? (
-          <LoadingView topic={loadingTarget.topic} parentPath={loadingTarget.parentPath} />
+          <LoadingView
+            topic={loadingTarget.topic}
+            parentPath={loadingTarget.parentPath}
+            isPhoto={Boolean(loadingTarget.isPhoto)}
+            previewUrl={loadingTarget.previewUrl || ""}
+          />
         ) : currentDiagram ? (
           <ExplorerView
             diagram={currentDiagram}
@@ -266,6 +313,7 @@ export default function App() {
                 : undefined
             }
             onExplore={handleExplore}
+            onExploreImage={handleExploreImage}
             onGoHome={handleGoHome}
             isSaved={isCurrentSaved}
             onToggleSave={() => setSaveModalOpen(true)}
@@ -275,6 +323,7 @@ export default function App() {
         ) : (
           <HomeView
             onExplore={handleExplore}
+            onExploreImage={handleExploreImage}
             error={error}
             onClearError={() => setError("")}
           />
@@ -301,6 +350,8 @@ export default function App() {
             <span>Gemini 4</span>
             <span>·</span>
             <span>Tavily</span>
+            <span>·</span>
+            <span>Gradium</span>
             <span>·</span>
             <span>Aikido</span>
           </div>

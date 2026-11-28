@@ -1,5 +1,18 @@
 import React, { useEffect, useRef, useState } from "react";
-import { fetchWhatIf, getHostname, isSafeHttpUrl } from "../api";
+import {
+  fetchVocalTourScript,
+  fetchVocalTourSpeech,
+  fetchWhatIf,
+  getHostname,
+  isSafeHttpUrl,
+} from "../api";
+
+const VOCAL_VOICES = [
+  { id: "LFZvm12tW_z0xfGo", label: "Kent · Relaxed" },
+  { id: "KWJiFWu2O9nMPYcR", label: "John · Direct" },
+  { id: "3jUdJyOi9pgbxBTK", label: "Arthur · Crisp" },
+  { id: "2H4HY2CBNyJHBCrP", label: "Christina · Clear" },
+];
 
 function shuffleIndices(count) {
   const arr = Array.from({ length: count }, (_, i) => i);
@@ -34,6 +47,7 @@ export default function ExplorerView({
   onSelectPart,
   onHydratePart,
   onExplore,
+  onExploreImage,
   onGoHome,
   isSaved,
   onToggleSave,
@@ -60,23 +74,85 @@ export default function ExplorerView({
   const [wrongFlashIdx, setWrongFlashIdx] = useState(null);
   const wrongTimerRef = useRef(null);
 
+  // Gradium Vocal Walkthrough state
+  const [vocalActive, setVocalActive] = useState(false);
+  const [vocalLoadingScript, setVocalLoadingScript] = useState(false);
+  const [vocalBuffering, setVocalBuffering] = useState(false);
+  const [vocalPlaying, setVocalPlaying] = useState(false);
+  const [vocalFinished, setVocalFinished] = useState(false);
+  const [vocalError, setVocalError] = useState("");
+  const [vocalSteps, setVocalSteps] = useState([]); // [{ id, kind, badge, title, partIndex, text }]
+  const [vocalStepIdx, setVocalStepIdx] = useState(0);
+  const [vocalVoiceId, setVocalVoiceId] = useState(VOCAL_VOICES[0].id);
+
+  const vocalSessionRef = useRef(0);
+  const vocalVoiceRef = useRef(VOCAL_VOICES[0].id);
+  const audioRef = useRef(null);
+  const breathTimerRef = useRef(null);
+  const vocalScriptCacheRef = useRef(new Map());
+  const vocalAudioUrlCacheRef = useRef(new Map());
+  const vocalInflightAudioRef = useRef(new Map());
+
   const svgHostRef = useRef(null);
   const canvasFrameRef = useRef(null);
   const searchInputRef = useRef(null);
+  const photoInputRef = useRef(null);
+  const searchQueryRef = useRef("");
+  searchQueryRef.current = searchQuery;
   const partAnchorsRef = useRef(new Map()); // Map<partIndex, { x, y }> in root SVG viewBox coords
+  const partShapesRef = useRef(new Map()); // Map<partIndex, Element[]> for unified shape-glow highlight
 
   const selectedPart =
     selectedPartIndex !== null && diagram.parts[selectedPartIndex]
       ? diagram.parts[selectedPartIndex]
       : null;
 
-  // Reset zoom & exit quiz when switching to a different diagram layer
+  const stopAudioPlayback = () => {
+    if (breathTimerRef.current) {
+      clearTimeout(breathTimerRef.current);
+      breathTimerRef.current = null;
+    }
+    if (audioRef.current) {
+      audioRef.current.onended = null;
+      audioRef.current.onerror = null;
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+  };
+
+  const stopVocalTour = (resetSelection = false) => {
+    vocalSessionRef.current += 1;
+    stopAudioPlayback();
+    setVocalActive(false);
+    setVocalLoadingScript(false);
+    setVocalBuffering(false);
+    setVocalPlaying(false);
+    setVocalFinished(false);
+    setVocalError("");
+    if (resetSelection) {
+      onSelectPart(null);
+    }
+  };
+
+  // Revoke cached audio Blob URLs on unmount
+  useEffect(() => {
+    const urlMap = vocalAudioUrlCacheRef.current;
+    return () => {
+      vocalSessionRef.current += 1;
+      stopAudioPlayback();
+      urlMap.forEach((blobUrl) => URL.revokeObjectURL(blobUrl));
+      urlMap.clear();
+    };
+  }, []);
+
+  // Reset zoom, exit quiz, & stop vocal walkthrough when switching to a different diagram layer
   useEffect(() => {
     setZoom(1);
     setQuizMode(false);
     setQuizSolved([]);
     setQuizFeedback(null);
     setWrongFlashIdx(null);
+    stopVocalTour(false);
   }, [diagram.path.join(" > ")]);
 
   useEffect(() => {
@@ -102,17 +178,70 @@ export default function ExplorerView({
 
     const svgNS = "http://www.w3.org/2000/svg";
 
+    const fitLabelPillToText = (groupEl, textEl) => {
+      const rect = groupEl.querySelector("rect.diagram-label-pill");
+      if (!rect || !textEl) return;
+      try {
+        const box = textEl.getBBox();
+        if (box.width <= 0 || box.height <= 0) return;
+        const padX = Math.max(7, box.height * 0.5);
+        const padY = Math.max(3.5, box.height * 0.25);
+        const rx = Math.max(5.5, box.height * 0.36);
+        const px = box.x - padX;
+        const py = box.y - padY;
+        const pw = box.width + padX * 2;
+        const ph = box.height + padY * 2;
+        rect.setAttribute("x", String(px));
+        rect.setAttribute("y", String(py));
+        rect.setAttribute("width", String(pw));
+        rect.setAttribute("height", String(ph));
+        rect.setAttribute("rx", String(rx));
+
+        // Keep fallback polyline attached flush to the pill's inner edge
+        const leader = groupEl.querySelector("polyline.diagram-label-leader");
+        const halo = groupEl.querySelector("polyline.diagram-label-leader-halo");
+        if (leader) {
+          const pts = (leader.getAttribute("points") || "").trim().split(/\s+/);
+          if (pts.length >= 2) {
+            const side = groupEl.getAttribute("data-side");
+            const anchorEl = groupEl.querySelector("circle.diagram-label-anchor");
+            const ax = anchorEl ? parseFloat(anchorEl.getAttribute("cx") || "0") : px + pw / 2;
+            let edgeX;
+            let edgeY;
+            if (side === "top") {
+              edgeX = px + pw / 2;
+              edgeY = py + ph;
+            } else if (side === "bottom") {
+              edgeX = px + pw / 2;
+              edgeY = py;
+            } else {
+              const isLeft = side ? side === "left" : px + pw / 2 < ax;
+              edgeX = isLeft ? px + pw : px;
+              edgeY = py + ph / 2;
+            }
+            pts[0] = `${edgeX.toFixed(1)},${edgeY.toFixed(1)}`;
+            const updatedPts = pts.join(" ");
+            leader.setAttribute("points", updatedPts);
+            if (halo) halo.setAttribute("points", updatedPts);
+          }
+        }
+      } catch {
+        // Ignore hidden or detached SVG text nodes
+      }
+    };
+
     // 1. Wrap native Espresso <text data-part> nodes with a clickable pill backdrop
+    const nativeFontSizes = [];
     root.querySelectorAll("text[data-part]").forEach((textEl) => {
       if (textEl.closest(".diagram-injected-label")) return;
       const partAttr = textEl.getAttribute("data-part");
       if (partAttr === null) return;
       textEl.classList.add("diagram-label-text");
+      const compFs = parseFloat(window.getComputedStyle(textEl).fontSize || "0");
+      if (compFs > 0) nativeFontSizes.push(compFs);
       try {
         const box = textEl.getBBox();
         if (box.width <= 0 || box.height <= 0) return;
-        const padX = Math.max(6, box.height * 0.45);
-        const padY = Math.max(3, box.height * 0.22);
 
         const group = document.createElementNS(svgNS, "g");
         group.setAttribute("class", "diagram-injected-label diagram-native-group");
@@ -121,11 +250,6 @@ export default function ExplorerView({
         group.setAttribute("tabindex", "0");
 
         const rect = document.createElementNS(svgNS, "rect");
-        rect.setAttribute("x", String(box.x - padX));
-        rect.setAttribute("y", String(box.y - padY));
-        rect.setAttribute("width", String(box.width + padX * 2));
-        rect.setAttribute("height", String(box.height + padY * 2));
-        rect.setAttribute("rx", String(Math.max(5, box.height * 0.35)));
         rect.setAttribute("class", "diagram-label-pill");
 
         textEl.removeAttribute("tabindex");
@@ -133,17 +257,86 @@ export default function ExplorerView({
         textEl.parentNode?.insertBefore(group, textEl);
         group.appendChild(rect);
         group.appendChild(textEl);
+        fitLabelPillToText(group, textEl);
       } catch {
         // Ignore hidden or detached SVG text nodes
       }
     });
 
-    // 2. Resolve each part's target (x, y) inside root viewBox space and bind its visual SVG shape
+    // Normalize any injected margin labels (including previously saved decks) to the exact same pill & solid-line style
+    svgEl.querySelectorAll(".diagram-added-labels .diagram-injected-label").forEach((groupEl) => {
+      groupEl.querySelectorAll(".diagram-label-dot, .diagram-label-anchor-ring").forEach((n) => n.remove());
+      const leader = groupEl.querySelector(".diagram-label-leader");
+      if (leader) {
+        leader.removeAttribute("stroke-dasharray");
+        leader.setAttribute("stroke", "#222222");
+      }
+      const anchorDot = groupEl.querySelector(".diagram-label-anchor");
+      if (anchorDot) {
+        anchorDot.setAttribute("fill", "#222222");
+      }
+      const textEl = groupEl.querySelector("text");
+      if (textEl) {
+        fitLabelPillToText(groupEl, textEl);
+      }
+    });
+
+    // 2. Resolve each part's target (x, y) inside root viewBox space and bind native leader lines + shapes
     partAnchorsRef.current = new Map();
+    partShapesRef.current = new Map();
+
+    const isPhotoDiagram = svgEl.getAttribute("data-photo-diagram") === "true";
+    if (isPhotoDiagram) {
+      svgEl.querySelectorAll(".diagram-photo-hotspot[data-part]").forEach((hotEl) => {
+        const idx = Number(hotEl.getAttribute("data-part"));
+        if (Number.isNaN(idx)) return;
+        hotEl.setAttribute("data-part-shape", String(idx));
+        partShapesRef.current.set(idx, [hotEl]);
+        const hx = parseFloat(hotEl.getAttribute("x") || "0");
+        const hy = parseFloat(hotEl.getAttribute("y") || "0");
+        const hw = parseFloat(hotEl.getAttribute("width") || "0");
+        const hh = parseFloat(hotEl.getAttribute("height") || "0");
+        partAnchorsRef.current.set(idx, { x: hx + hw / 2, y: hy + hh / 2 });
+      });
+      svgEl.querySelectorAll(".diagram-injected-label[data-part]").forEach((groupEl) => {
+        const idx = Number(groupEl.getAttribute("data-part"));
+        const anchorCircle = groupEl.querySelector("circle.diagram-label-anchor");
+        if (!Number.isNaN(idx) && anchorCircle) {
+          partAnchorsRef.current.set(idx, {
+            x: parseFloat(anchorCircle.getAttribute("cx") || "0"),
+            y: parseFloat(anchorCircle.getAttribute("cy") || "0"),
+          });
+        }
+      });
+      return;
+    }
+
+    const isSchematicDiagram = svgEl.getAttribute("data-schematic-diagram") === "true";
+    if (isSchematicDiagram) {
+      svgEl.querySelectorAll(".diagram-schematic-box[data-part]").forEach((boxEl) => {
+        const idx = Number(boxEl.getAttribute("data-part"));
+        if (Number.isNaN(idx)) return;
+        boxEl.setAttribute("data-part-shape", String(idx));
+        partShapesRef.current.set(idx, [boxEl]);
+        const bx = parseFloat(boxEl.getAttribute("x") || "0");
+        const by = parseFloat(boxEl.getAttribute("y") || "0");
+        const bw = parseFloat(boxEl.getAttribute("width") || "0");
+        partAnchorsRef.current.set(idx, { x: bx + bw - 14, y: by + 14 });
+      });
+      return;
+    }
+
     svgEl.querySelectorAll("[data-part-shape]").forEach((el) => el.removeAttribute("data-part-shape"));
     svgEl
       .querySelectorAll("[data-shared-part-shape]")
       .forEach((el) => el.removeAttribute("data-shared-part-shape"));
+    svgEl.querySelectorAll("[data-part-leader]").forEach((el) => {
+      el.removeAttribute("data-part-leader");
+      el.classList.remove("diagram-native-leader");
+    });
+    svgEl
+      .querySelectorAll("[data-part-anchor-dot]")
+      .forEach((el) => el.removeAttribute("data-part-anchor-dot"));
 
     const vb = svgEl.viewBox?.baseVal;
     const vx = vb && vb.width > 0 ? vb.x : 0;
@@ -278,9 +471,23 @@ export default function ExplorerView({
       if (pStart && pEnd) {
         const segLen = Math.hypot(pEnd.x - pStart.x, pEnd.y - pStart.y);
         if (segLen >= diagScale * 0.012 && segLen <= diagScale * 0.55) {
-          leaderSegments.push({ pStart, pEnd });
+          leaderSegments.push({ el, pStart, pEnd });
         }
       }
+    });
+
+    // Collect tiny solid endpoint circles drawn by Espresso at the tip of native leader lines
+    const nativeTipDots = [];
+    svgEl.querySelectorAll("circle").forEach((cEl) => {
+      if (cEl.closest("defs, clipPath, mask, .diagram-added-labels, .diagram-injected-label")) return;
+      const r = parseFloat(cEl.getAttribute("r") || "0");
+      if (r <= 0 || r > diagScale * 0.012) return;
+      const pt = toRootPoint(
+        cEl,
+        parseFloat(cEl.getAttribute("cx") || "0"),
+        parseFloat(cEl.getAttribute("cy") || "0")
+      );
+      nativeTipDots.push({ el: cEl, x: pt.x, y: pt.y });
     });
 
     const distToBox = (pt, box) => {
@@ -289,7 +496,8 @@ export default function ExplorerView({
       return Math.hypot(dx, dy);
     };
 
-    // Determine (anchorX, anchorY) for each labelled group
+    // Determine (anchorX, anchorY) for each labelled group and link its native leader line
+    const claimedLeaders = new Set();
     svgEl.querySelectorAll(".diagram-injected-label[data-part]").forEach((groupEl) => {
       const idx = Number(groupEl.getAttribute("data-part"));
       if (Number.isNaN(idx) || partAnchorsRef.current.has(idx)) return;
@@ -303,23 +511,39 @@ export default function ExplorerView({
         return;
       }
 
-      // Native Espresso <text>: trace any nearby leader line to its tip on the part!
+      // Native Espresso <text>: trace its leader line to the tip on the part
       const textEl = groupEl.querySelector("text");
       const tBox = textEl ? getRootBBox(textEl) : getRootBBox(groupEl);
       if (!tBox) return;
 
-      const maxNear = diagScale * 0.045;
+      const maxNear = diagScale * 0.048;
       let bestDist = maxNear;
       let bestTip = null;
+      let bestSeg = null;
       for (const seg of leaderSegments) {
+        if (claimedLeaders.has(seg.el)) continue;
         const d1 = distToBox(seg.pStart, tBox);
         const d2 = distToBox(seg.pEnd, tBox);
         if (d1 < bestDist && d2 > d1 + diagScale * 0.01) {
           bestDist = d1;
           bestTip = seg.pEnd;
+          bestSeg = seg;
         } else if (d2 < bestDist && d1 > d2 + diagScale * 0.01) {
           bestDist = d2;
           bestTip = seg.pStart;
+          bestSeg = seg;
+        }
+      }
+
+      if (bestSeg && bestTip) {
+        claimedLeaders.add(bestSeg.el);
+        bestSeg.el.setAttribute("data-part-leader", String(idx));
+        bestSeg.el.classList.add("diagram-native-leader");
+        const nearDot = nativeTipDots.find(
+          (d) => Math.hypot(d.x - bestTip.x, d.y - bestTip.y) <= diagScale * 0.012
+        );
+        if (nearDot) {
+          nearDot.el.setAttribute("data-part-anchor-dot", String(idx));
         }
       }
 
@@ -329,22 +553,34 @@ export default function ExplorerView({
       );
     });
 
-    // Hit-test each part's (anchorX, anchorY) to bind the underlying drawable shape
-    const isBackgroundFill = (el) => {
+    // Bind EVERY part to its visual SVG shape(s) so 100% of parts use the shape-glow + dimming highlight
+    const isInvisibleOrOuterBackdrop = (el, area) => {
       const attrFill = (el.getAttribute("fill") || "").trim().toLowerCase();
-      const compFill = (window.getComputedStyle(el).fill || "").trim().toLowerCase();
+      const compStyle = window.getComputedStyle(el);
+      const compFill = (compStyle.fill || "").trim().toLowerCase();
       const f = attrFill || compFill;
-      return (
-        !f ||
-        f === "none" ||
-        f === "transparent" ||
-        f === "#fff" ||
-        f === "#ffffff" ||
-        f === "white" ||
-        f === "rgb(255, 255, 255)" ||
-        f === "rgba(0, 0, 0, 0)"
-      );
+      const attrStroke = (el.getAttribute("stroke") || "").trim().toLowerCase();
+      const compStroke = (compStyle.stroke || "").trim().toLowerCase();
+      const s = attrStroke || compStroke;
+      const hasStroke = Boolean(s && s !== "none" && s !== "transparent" && s !== "rgba(0, 0, 0, 0)");
+      const noFill = !f || f === "none" || f === "transparent" || f === "rgba(0, 0, 0, 0)";
+      if (noFill && !hasStroke) return true;
+      if (area > canvasArea * 0.85) return true;
+      const isWhite = f === "#fff" || f === "#ffffff" || f === "white" || f === "rgb(255, 255, 255)";
+      // Allow white-filled interior structures with a border (e.g. Permanent vacuole); skip unbordered page backdrops
+      if (isWhite && !hasStroke && area > canvasArea * 0.5) return true;
+      if (isWhite && area > canvasArea * 0.78) return true;
+      return false;
     };
+
+    const allDrawableShapes = [];
+    svgEl.querySelectorAll("path, polygon, ellipse, circle, rect").forEach((el) => {
+      if (el.closest("defs, clipPath, mask, .diagram-added-labels, .diagram-injected-label")) return;
+      if (el.hasAttribute("data-part-leader")) return;
+      const b = getRootBBox(el);
+      if (!b || b.width * b.height <= 0) return;
+      allDrawableShapes.push({ el, box: b, area: b.width * b.height });
+    });
 
     const overlayGroups = Array.from(svgEl.querySelectorAll(".diagram-injected-label, .diagram-added-labels"));
     overlayGroups.forEach((g) => {
@@ -353,30 +589,91 @@ export default function ExplorerView({
 
     const shapeToParts = new Map();
     const currentScreenCTM = svgEl.getScreenCTM();
+    const probeOffsets = [
+      [0, 0],
+      [-4, 0],
+      [4, 0],
+      [0, -4],
+      [0, 4],
+    ];
+
     if (currentScreenCTM) {
       partAnchorsRef.current.forEach((anchor, partIdx) => {
         const pt = svgEl.createSVGPoint();
         pt.x = anchor.x;
         pt.y = anchor.y;
         const clientPt = pt.matrixTransform(currentScreenCTM);
-        const stack = document.elementsFromPoint(clientPt.x, clientPt.y);
 
         let chosen = null;
-        for (const el of stack) {
-          if (!svgEl.contains(el) || el === svgEl) continue;
-          const tag = el.tagName?.toLowerCase();
-          if (!["path", "polygon", "ellipse", "circle", "rect"].includes(tag)) continue;
-          if (el.closest("defs, clipPath, mask, .diagram-added-labels, .diagram-injected-label")) continue;
-          const box = getRootBBox(el);
-          if (!box) continue;
-          const area = box.width * box.height;
-          if (area < canvasArea * 0.0008 || area > canvasArea * 0.78) continue;
-          if (isBackgroundFill(el)) continue;
-          chosen = el;
-          break;
+        let chosenBox = null;
+        let fallbackTipDot = null;
+
+        for (const [dx, dy] of probeOffsets) {
+          const stack = document.elementsFromPoint(clientPt.x + dx, clientPt.y + dy);
+          for (const el of stack) {
+            if (!svgEl.contains(el) || el === svgEl) continue;
+            const tag = el.tagName?.toLowerCase();
+            if (!["path", "polygon", "ellipse", "circle", "rect"].includes(tag)) continue;
+            if (el.closest("defs, clipPath, mask, .diagram-added-labels, .diagram-injected-label")) continue;
+            if (el.hasAttribute("data-part-leader")) continue;
+            if (el.getAttribute("data-part-anchor-dot") === String(partIdx)) {
+              fallbackTipDot = el;
+              continue;
+            }
+            const box = getRootBBox(el);
+            if (!box) continue;
+            const area = box.width * box.height;
+            if (area <= 0 || isInvisibleOrOuterBackdrop(el, area)) continue;
+            chosen = el;
+            chosenBox = box;
+            break;
+          }
+          if (chosen) break;
+        }
+
+        // Fallback: smallest enclosing valid shape around (anchor.x, anchor.y), or the dot itself (e.g. Ribosome)
+        if (!chosen) {
+          const enclosing = allDrawableShapes
+            .filter(
+              ({ el, box, area }) =>
+                !el.hasAttribute("data-part-anchor-dot") &&
+                !isInvisibleOrOuterBackdrop(el, area) &&
+                anchor.x >= box.x &&
+                anchor.x <= box.x + box.width &&
+                anchor.y >= box.y &&
+                anchor.y <= box.y + box.height
+            )
+            .sort((a, b) => a.area - b.area);
+          if (enclosing.length > 0) {
+            chosen = enclosing[0].el;
+            chosenBox = enclosing[0].box;
+          } else if (fallbackTipDot) {
+            chosen = fallbackTipDot;
+            chosenBox = getRootBBox(fallbackTipDot);
+          }
         }
 
         if (chosen) {
+          const chosenArea = chosenBox ? chosenBox.width * chosenBox.height : canvasArea;
+          const groupEls = [chosen];
+          // For compact sub-parts (e.g. Mitochondrion with inner cristae or Chloroplast with thylakoids),
+          // keep inner detail paths bright along with their parent organelle
+          if (chosenBox && chosenArea < canvasArea * 0.12) {
+            const pad = diagScale * 0.004;
+            allDrawableShapes.forEach(({ el, box, area }) => {
+              if (el === chosen || area > chosenArea) return;
+              if (
+                box.x >= chosenBox.x - pad &&
+                box.y >= chosenBox.y - pad &&
+                box.x + box.width <= chosenBox.x + chosenBox.width + pad &&
+                box.y + box.height <= chosenBox.y + chosenBox.height + pad
+              ) {
+                groupEls.push(el);
+              }
+            });
+          }
+          partShapesRef.current.set(partIdx, groupEls);
+
           if (!shapeToParts.has(chosen)) shapeToParts.set(chosen, new Set());
           shapeToParts.get(chosen).add(partIdx);
         }
@@ -397,14 +694,17 @@ export default function ExplorerView({
     });
   }, [diagram.svg]);
 
-  // Sync active highlight on both the label pill AND the visual SVG part/spotlight
+  // Sync active highlight using the shape-glow + dimming + dashed focal ring method across EVERY part
   useEffect(() => {
     const root = svgHostRef.current;
     if (!root) return;
     const svgEl = root.querySelector("svg");
     if (!svgEl) return;
 
-    svgEl.querySelectorAll(".diagram-part-spotlight").forEach((n) => n.remove());
+    svgEl.querySelectorAll(".diagram-part-spotlight, .diagram-photo-dim-veil").forEach((n) => n.remove());
+    svgEl
+      .querySelectorAll("[data-part-shape-active]")
+      .forEach((el) => el.removeAttribute("data-part-shape-active"));
 
     root.querySelectorAll("[data-part]").forEach((node) => {
       const idx = Number(node.getAttribute("data-part"));
@@ -415,14 +715,21 @@ export default function ExplorerView({
       }
     });
 
-    let hasUniqueActiveShape = false;
-    svgEl.querySelectorAll("[data-part-shape]").forEach((shapeEl) => {
-      const idx = Number(shapeEl.getAttribute("data-part-shape"));
+    svgEl.querySelectorAll("[data-part-leader]").forEach((leaderEl) => {
+      const idx = Number(leaderEl.getAttribute("data-part-leader"));
       if (selectedPartIndex !== null && idx === selectedPartIndex) {
-        shapeEl.setAttribute("data-part-shape-active", "true");
-        hasUniqueActiveShape = true;
+        leaderEl.setAttribute("data-part-active", "true");
       } else {
-        shapeEl.removeAttribute("data-part-shape-active");
+        leaderEl.removeAttribute("data-part-active");
+      }
+    });
+
+    svgEl.querySelectorAll("[data-part-anchor-dot]").forEach((dotEl) => {
+      const idx = Number(dotEl.getAttribute("data-part-anchor-dot"));
+      if (selectedPartIndex !== null && idx === selectedPartIndex) {
+        dotEl.setAttribute("data-part-active", "true");
+      } else {
+        dotEl.removeAttribute("data-part-active");
       }
     });
 
@@ -432,10 +739,37 @@ export default function ExplorerView({
       return;
     }
 
-    svgEl.setAttribute("data-has-selection", "true");
-    svgEl.setAttribute("data-selection-mode", hasUniqueActiveShape ? "shape" : "spotlight");
+    const activeShapes = partShapesRef.current.get(selectedPartIndex) || [];
+    activeShapes.forEach((shapeEl) => shapeEl.setAttribute("data-part-shape-active", "true"));
 
-    // Add a luminous focal spotlight ring right at the selected part's coordinates on the image
+    svgEl.setAttribute("data-has-selection", "true");
+    svgEl.setAttribute("data-selection-mode", "shape");
+
+    // For photo-backed diagrams, dim the surrounding photo via an evenodd cutout so the active box pops identically
+    const isPhotoDiagram = svgEl.getAttribute("data-photo-diagram") === "true";
+    const sourcePhotoEl = isPhotoDiagram ? svgEl.querySelector("image.diagram-source-photo") : null;
+    if (isPhotoDiagram && sourcePhotoEl && activeShapes[0]) {
+      const svgNS = "http://www.w3.org/2000/svg";
+      const pw = parseFloat(svgEl.getAttribute("data-photo-w") || sourcePhotoEl.getAttribute("width") || "1000");
+      const ph = parseFloat(svgEl.getAttribute("data-photo-h") || sourcePhotoEl.getAttribute("height") || "700");
+      const hx = Math.max(0, parseFloat(activeShapes[0].getAttribute("x") || "0") - 3);
+      const hy = Math.max(0, parseFloat(activeShapes[0].getAttribute("y") || "0") - 3);
+      const hw = Math.min(pw - hx, parseFloat(activeShapes[0].getAttribute("width") || "0") + 6);
+      const hh = Math.min(ph - hy, parseFloat(activeShapes[0].getAttribute("height") || "0") + 6);
+
+      const veil = document.createElementNS(svgNS, "path");
+      veil.setAttribute("class", "diagram-photo-dim-veil");
+      veil.setAttribute("pointer-events", "none");
+      veil.setAttribute("fill", "rgba(248, 250, 255, 0.58)");
+      veil.setAttribute("fill-rule", "evenodd");
+      veil.setAttribute(
+        "d",
+        `M 0 0 H ${pw} V ${ph} H 0 Z M ${hx} ${hy} H ${hx + hw} V ${hy + hh} H ${hx} Z`
+      );
+      sourcePhotoEl.parentNode?.insertBefore(veil, sourcePhotoEl.nextSibling);
+    }
+
+    // Consistent focal spotlight ring at the selected part's coordinates
     const anchor = partAnchorsRef.current.get(selectedPartIndex);
     if (anchor) {
       const svgNS = "http://www.w3.org/2000/svg";
@@ -443,8 +777,8 @@ export default function ExplorerView({
       const vw = vb && vb.width > 0 ? vb.width : 800;
       const vh = vb && vb.height > 0 ? vb.height : 600;
       const unit = Math.max(vw, vh) / 800;
-      const haloR = (hasUniqueActiveShape ? 28 : 54) * unit;
-      const ringR = (hasUniqueActiveShape ? 10 : 16) * unit;
+      const haloR = 28 * unit;
+      const ringR = 10 * unit;
 
       const spotGroup = document.createElementNS(svgNS, "g");
       spotGroup.setAttribute("class", "diagram-part-spotlight");
@@ -504,10 +838,10 @@ export default function ExplorerView({
       spotGroup.appendChild(ring);
       spotGroup.appendChild(dot);
 
-      // Insert spotlight right before added labels so label pills always stay crisp on top
-      const addedLabels = svgEl.querySelector(".diagram-added-labels");
-      if (addedLabels && addedLabels.parentNode === svgEl) {
-        svgEl.insertBefore(spotGroup, addedLabels);
+      // Keep spotlight underneath label pills so text always stays crisp on top
+      const firstLabelGroup = svgEl.querySelector(".diagram-injected-label, .diagram-added-labels");
+      if (firstLabelGroup && firstLabelGroup.parentNode === svgEl) {
+        svgEl.insertBefore(spotGroup, firstLabelGroup);
       } else {
         svgEl.appendChild(spotGroup);
       }
@@ -543,8 +877,231 @@ export default function ExplorerView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [diagram.parts.length, selectedPartIndex, onSelectPart, quizMode]);
 
+  // Allow pasting a textbook/slide screenshot (Cmd/Ctrl+V) anywhere in ExplorerView
+  useEffect(() => {
+    const onPaste = (e) => {
+      const items = Array.from(e.clipboardData?.items || []);
+      const imgItem = items.find((it) => it.type && it.type.startsWith("image/"));
+      if (!imgItem) return;
+      const file = imgItem.getAsFile();
+      if (file && onExploreImage) {
+        e.preventDefault();
+        const hint = searchQueryRef.current;
+        setSearchQuery("");
+        onExploreImage(file, hint);
+      }
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [onExploreImage]);
+
+  const ensureVocalAudioUrl = (text, voiceId = vocalVoiceRef.current) => {
+    const key = `${voiceId}::${text}`;
+    if (vocalAudioUrlCacheRef.current.has(key)) {
+      return Promise.resolve(vocalAudioUrlCacheRef.current.get(key));
+    }
+    if (vocalInflightAudioRef.current.has(key)) {
+      return vocalInflightAudioRef.current.get(key);
+    }
+    const req = fetchVocalTourSpeech(text, voiceId)
+      .then((blob) => {
+        const url = URL.createObjectURL(blob);
+        vocalAudioUrlCacheRef.current.set(key, url);
+        return url;
+      })
+      .finally(() => {
+        vocalInflightAudioRef.current.delete(key);
+      });
+    vocalInflightAudioRef.current.set(key, req);
+    return req;
+  };
+
+  const playVocalStepAt = async (steps, idx, sessionId, voiceOverride) => {
+    if (sessionId !== vocalSessionRef.current || !steps[idx]) return;
+    stopAudioPlayback();
+
+    const activeVoice = voiceOverride || vocalVoiceRef.current;
+    const step = steps[idx];
+    setVocalStepIdx(idx);
+    setVocalFinished(false);
+    setVocalError("");
+    onSelectPart(step.partIndex);
+
+    const alreadyCached = vocalAudioUrlCacheRef.current.has(`${activeVoice}::${step.text}`);
+    if (!alreadyCached) {
+      setVocalBuffering(true);
+      setVocalPlaying(false);
+    }
+
+    try {
+      const url = await ensureVocalAudioUrl(step.text, activeVoice);
+      if (sessionId !== vocalSessionRef.current) return;
+      setVocalBuffering(false);
+
+      // Prefetch the next 2 steps while the current step speaks so part transitions have 0ms gap
+      if (steps[idx + 1]) {
+        void ensureVocalAudioUrl(steps[idx + 1].text, activeVoice).catch(() => {});
+      }
+      if (steps[idx + 2]) {
+        void ensureVocalAudioUrl(steps[idx + 2].text, activeVoice).catch(() => {});
+      }
+
+      const audio = new Audio(url);
+      audioRef.current = audio;
+
+      audio.onended = () => {
+        if (sessionId !== vocalSessionRef.current) return;
+        if (idx + 1 < steps.length) {
+          breathTimerRef.current = setTimeout(() => {
+            void playVocalStepAt(steps, idx + 1, sessionId);
+          }, 260);
+        } else {
+          setVocalPlaying(false);
+          setVocalFinished(true);
+          onSelectPart(null);
+        }
+      };
+
+      audio.onerror = () => {
+        if (sessionId !== vocalSessionRef.current) return;
+        setVocalPlaying(false);
+        setVocalBuffering(false);
+        setVocalError("Browser could not play the synthesized Gradium audio clip.");
+      };
+
+      await audio.play();
+      if (sessionId === vocalSessionRef.current) {
+        setVocalPlaying(true);
+      }
+    } catch (err) {
+      if (sessionId !== vocalSessionRef.current) return;
+      setVocalBuffering(false);
+      setVocalPlaying(false);
+      setVocalError(
+        err instanceof Error ? err.message : "Failed to synthesize Gradium voice audio."
+      );
+    }
+  };
+
+  const startVocalTour = async () => {
+    if (diagram.parts.length === 0) return;
+    if (quizMode) {
+      setQuizMode(false);
+      setQuizSolved([]);
+      setQuizFeedback(null);
+      setWrongFlashIdx(null);
+    }
+
+    const sessionId = ++vocalSessionRef.current;
+    stopAudioPlayback();
+    setVocalActive(true);
+    setVocalError("");
+    setVocalFinished(false);
+    setVocalPlaying(false);
+    setVocalStepIdx(0);
+    onSelectPart(null);
+
+    const cacheKey = `v3::${diagram.path.join(" > ").toLowerCase()}::${diagram.parts.length}`;
+    let steps = vocalScriptCacheRef.current.get(cacheKey);
+
+    if (!steps) {
+      setVocalLoadingScript(true);
+      try {
+        const script = await fetchVocalTourScript({
+          title: diagram.title,
+          summary: diagram.summary,
+          path: diagram.path,
+          parts: diagram.parts,
+        });
+        if (sessionId !== vocalSessionRef.current) return;
+
+        const segs = Array.isArray(script.segments) ? script.segments : [];
+        steps = [
+          {
+            id: "intro",
+            kind: "intro",
+            badge: "Beginning · Overview",
+            title: diagram.title,
+            partIndex: null,
+            text: script.intro,
+          },
+          ...segs.map((seg, i) => ({
+            id: `part-${seg.part_index}-${i}`,
+            kind: "part",
+            badge: `Part ${i + 1} of ${segs.length}`,
+            title: seg.label || diagram.parts[seg.part_index]?.label || `Part ${i + 1}`,
+            partIndex: seg.part_index,
+            text: seg.narration,
+          })),
+          {
+            id: "outro",
+            kind: "outro",
+            badge: "Ending · Full System",
+            title: diagram.title,
+            partIndex: null,
+            text: script.outro,
+          },
+        ];
+        vocalScriptCacheRef.current.set(cacheKey, steps);
+      } catch (err) {
+        if (sessionId !== vocalSessionRef.current) return;
+        setVocalLoadingScript(false);
+        setVocalError(
+          err instanceof Error ? err.message : "Could not start Gradium Vocal Walkthrough."
+        );
+        return;
+      }
+      setVocalLoadingScript(false);
+    }
+
+    setVocalSteps(steps);
+    await playVocalStepAt(steps, 0, sessionId);
+  };
+
+  const toggleVocalPauseResume = async () => {
+    if (!vocalActive || vocalLoadingScript) return;
+    if (vocalFinished) {
+      const sessionId = ++vocalSessionRef.current;
+      await playVocalStepAt(vocalSteps, 0, sessionId);
+      return;
+    }
+    if (vocalPlaying && audioRef.current) {
+      audioRef.current.pause();
+      setVocalPlaying(false);
+      return;
+    }
+    if (breathTimerRef.current) {
+      clearTimeout(breathTimerRef.current);
+      breathTimerRef.current = null;
+      const nextIdx = Math.min(vocalSteps.length - 1, vocalStepIdx + 1);
+      const sessionId = ++vocalSessionRef.current;
+      await playVocalStepAt(vocalSteps, nextIdx, sessionId);
+      return;
+    }
+    if (audioRef.current) {
+      try {
+        await audioRef.current.play();
+        setVocalPlaying(true);
+        return;
+      } catch {
+        // Fall through to re-play current step
+      }
+    }
+    if (vocalSteps[vocalStepIdx]) {
+      const sessionId = ++vocalSessionRef.current;
+      await playVocalStepAt(vocalSteps, vocalStepIdx, sessionId);
+    }
+  };
+
+  const jumpToVocalStep = (targetIdx) => {
+    if (!vocalSteps[targetIdx]) return;
+    const sessionId = ++vocalSessionRef.current;
+    void playVocalStepAt(vocalSteps, targetIdx, sessionId);
+  };
+
   const startQuiz = () => {
     if (diagram.parts.length === 0) return;
+    stopVocalTour(false);
     onSelectPart(null);
     setWhatIfResult(null);
     setQuizOrder(shuffleIndices(diagram.parts.length));
@@ -643,18 +1200,49 @@ export default function ExplorerView({
     if (!svgEl) return;
 
     const refitNativePill = (groupEl, textEl) => {
-      if (!groupEl.classList.contains("diagram-native-group")) return;
       const rect = groupEl.querySelector("rect.diagram-label-pill");
       if (!rect) return;
       try {
         const box = textEl.getBBox();
         if (box.width <= 0 || box.height <= 0) return;
-        const padX = Math.max(6, box.height * 0.45);
-        const padY = Math.max(3, box.height * 0.22);
-        rect.setAttribute("x", String(box.x - padX));
-        rect.setAttribute("y", String(box.y - padY));
-        rect.setAttribute("width", String(box.width + padX * 2));
-        rect.setAttribute("height", String(box.height + padY * 2));
+        const padX = Math.max(7, box.height * 0.5);
+        const padY = Math.max(3.5, box.height * 0.25);
+        const px = box.x - padX;
+        const py = box.y - padY;
+        const pw = box.width + padX * 2;
+        const ph = box.height + padY * 2;
+        rect.setAttribute("x", String(px));
+        rect.setAttribute("y", String(py));
+        rect.setAttribute("width", String(pw));
+        rect.setAttribute("height", String(ph));
+
+        const leader = groupEl.querySelector("polyline.diagram-label-leader");
+        const halo = groupEl.querySelector("polyline.diagram-label-leader-halo");
+        if (leader) {
+          const pts = (leader.getAttribute("points") || "").trim().split(/\s+/);
+          if (pts.length >= 2) {
+            const side = groupEl.getAttribute("data-side");
+            const anchorEl = groupEl.querySelector("circle.diagram-label-anchor");
+            const ax = anchorEl ? parseFloat(anchorEl.getAttribute("cx") || "0") : px + pw / 2;
+            let edgeX;
+            let edgeY;
+            if (side === "top") {
+              edgeX = px + pw / 2;
+              edgeY = py + ph;
+            } else if (side === "bottom") {
+              edgeX = px + pw / 2;
+              edgeY = py;
+            } else {
+              const isLeft = side ? side === "left" : px + pw / 2 < ax;
+              edgeX = isLeft ? px + pw : px;
+              edgeY = py + ph / 2;
+            }
+            pts[0] = `${edgeX.toFixed(1)},${edgeY.toFixed(1)}`;
+            const updatedPts = pts.join(" ");
+            leader.setAttribute("points", updatedPts);
+            if (halo) halo.setAttribute("points", updatedPts);
+          }
+        }
       } catch {
         // Ignore detached SVG nodes
       }
@@ -772,6 +1360,13 @@ export default function ExplorerView({
       handleQuizGuess(idx);
       return;
     }
+    if (vocalActive && !vocalLoadingScript && vocalSteps.length > 0) {
+      const stepMatch = vocalSteps.findIndex((s) => s.partIndex === idx);
+      if (stepMatch !== -1) {
+        jumpToVocalStep(stepMatch);
+        return;
+      }
+    }
     onSelectPart(idx);
   };
 
@@ -865,16 +1460,26 @@ export default function ExplorerView({
     );
     if (affectedIndexes.size === 0) return;
 
+    affectedIndexes.forEach((idx) => {
+      const shapes = partShapesRef.current.get(idx) || [];
+      shapes.forEach((sEl) => sEl.setAttribute("data-part-shape-affected", "true"));
+    });
     root.querySelectorAll("[data-part]").forEach((node) => {
       const idx = Number(node.getAttribute("data-part"));
       if (affectedIndexes.has(idx)) {
         node.setAttribute("data-part-affected", "true");
       }
     });
-    root.querySelectorAll("[data-part-shape]").forEach((shapeEl) => {
-      const idx = Number(shapeEl.getAttribute("data-part-shape"));
+    root.querySelectorAll("[data-part-leader]").forEach((leaderEl) => {
+      const idx = Number(leaderEl.getAttribute("data-part-leader"));
       if (affectedIndexes.has(idx)) {
-        shapeEl.setAttribute("data-part-shape-affected", "true");
+        leaderEl.setAttribute("data-part-affected", "true");
+      }
+    });
+    root.querySelectorAll("[data-part-anchor-dot]").forEach((dotEl) => {
+      const idx = Number(dotEl.getAttribute("data-part-anchor-dot"));
+      if (affectedIndexes.has(idx)) {
+        dotEl.setAttribute("data-part-affected", "true");
       }
     });
   }, [whatIfResult, diagram.parts, selectedPartIndex]);
@@ -946,7 +1551,42 @@ export default function ExplorerView({
           </nav>
 
           <div className="flex items-center gap-space-sm w-full md:w-auto">
-            <form onSubmit={handleSubSearch} className="relative flex-1 md:w-64">
+            <input
+              ref={photoInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (!file || !onExploreImage) return;
+                const hint = searchQuery;
+                setSearchQuery("");
+                onExploreImage(file, hint);
+              }}
+              className="hidden"
+            />
+            <form
+              onSubmit={handleSubSearch}
+              onDragOver={(e) => {
+                if (Array.from(e.dataTransfer?.types || []).includes("Files")) {
+                  e.preventDefault();
+                }
+              }}
+              onDrop={(e) => {
+                const file = Array.from(e.dataTransfer?.files || []).find(
+                  (f) =>
+                    (f.type && f.type.startsWith("image/")) ||
+                    /\.(png|jpe?g|webp)$/i.test(f.name || "")
+                );
+                if (file && onExploreImage) {
+                  e.preventDefault();
+                  const hint = searchQuery;
+                  setSearchQuery("");
+                  onExploreImage(file, hint);
+                }
+              }}
+              className="relative flex-1 md:w-72"
+            >
               <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-outline text-[18px]">
                 search
               </span>
@@ -959,16 +1599,27 @@ export default function ExplorerView({
                   if (error) onClearError();
                   setSearchQuery(e.target.value);
                 }}
-                placeholder="New topic… (⌘K)"
-                className="w-full h-10 pl-9 pr-14 rounded-lg bg-surface-container-low text-on-surface placeholder:text-outline text-body-md font-body-md outline-none focus:bg-surface-container-lowest focus:ring-2 focus:ring-primary-container/30 shadow-sm transition-all"
+                placeholder="New topic or paste photo… (⌘K)"
+                className="w-full h-10 pl-9 pr-20 rounded-lg bg-surface-container-low text-on-surface placeholder:text-outline text-body-md font-body-md outline-none focus:bg-surface-container-lowest focus:ring-2 focus:ring-primary-container/30 shadow-sm transition-all"
               />
-              <button
-                type="submit"
-                aria-label="Draw new topic"
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 px-2 py-1 rounded-md bg-primary-container text-on-primary font-label-sm text-label-sm hover:bg-primary transition-colors"
-              >
-                Go
-              </button>
+              <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => photoInputRef.current?.click()}
+                  title="Upload or snap a textbook/slide photo (or drop / paste ⌘V)"
+                  aria-label="Upload photo to generate diagram"
+                  className="w-7 h-7 rounded-md hover:bg-surface-container text-primary flex items-center justify-center transition-colors"
+                >
+                  <span className="material-symbols-outlined text-[17px]">add_a_photo</span>
+                </button>
+                <button
+                  type="submit"
+                  aria-label="Draw new topic"
+                  className="px-2 py-1 rounded-md bg-primary-container text-on-primary font-label-sm text-label-sm hover:bg-primary transition-colors"
+                >
+                  Go
+                </button>
+              </div>
             </form>
             <button
               type="button"
@@ -1095,17 +1746,35 @@ export default function ExplorerView({
                 <rect width="100%" height="100%" fill="url(#dot-grid)" />
               </svg>
 
-              {/* Top Canvas Status Pill + Quiz Mode Toggle */}
+              {/* Top Canvas Status Pill + Vocal Walkthrough + Quiz Mode Toggle */}
               <div className="relative z-10 flex flex-wrap items-center justify-between gap-space-sm">
                 <div className="inline-flex items-center gap-space-xs bg-surface-container/90 backdrop-blur-md px-space-md py-space-xs rounded-full shadow-sm text-on-surface font-label-sm text-label-sm">
-                  <span className="text-base leading-none">{quizMode ? "🎯" : "💡"}</span>
+                  <span className="text-base leading-none">
+                    {quizMode ? "🎯" : vocalActive ? "🔊" : "💡"}
+                  </span>
                   <span>
                     {quizMode
                       ? "Blind-Label Quiz: click the matching [ ? ] pin or part on the diagram"
-                      : "Click any part or label to inspect details, or double-click to dive deeper"}
+                      : vocalActive
+                        ? "Gradium Vocal Walkthrough: highlighting each part as it speaks"
+                        : "Click any part or label to inspect details, or double-click to dive deeper"}
                   </span>
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={vocalActive ? () => stopVocalTour(false) : startVocalTour}
+                    className={`inline-flex items-center gap-1.5 px-space-md py-1 rounded-full font-label-sm text-label-sm shadow-sm transition-all ${
+                      vocalActive
+                        ? "bg-tertiary text-on-tertiary ring-2 ring-tertiary-fixed"
+                        : "bg-surface-container-lowest hover:bg-tertiary-fixed/50 text-tertiary border border-tertiary/30"
+                    }`}
+                  >
+                    <span className="material-symbols-outlined text-[15px]">
+                      {vocalActive ? "stop_circle" : "record_voice_over"}
+                    </span>
+                    <span>{vocalActive ? "Stop Voice" : "Vocal Tour"}</span>
+                  </button>
                   <button
                     type="button"
                     onClick={quizMode ? exitQuiz : startQuiz}
@@ -1192,11 +1861,265 @@ export default function ExplorerView({
             </div>
           </section>
 
-          {/* Right 4 Columns: Inspector Panel (Quiz Mode OR Part Slider + About / Sources + Dive deeper) */}
+          {/* Right 4 Columns: Gradium Vocal Walkthrough Section + Inspector Panel */}
           <aside
             aria-label="Component Details Inspector"
             className="lg:col-span-4 flex flex-col gap-space-md"
           >
+            {/* Dedicated Gradium Vocal Walkthrough Section */}
+            {!quizMode && totalParts > 0 && (
+              <section
+                aria-label="Gradium Vocal Walkthrough"
+                className={`w-full rounded-2xl shadow-md border transition-all overflow-hidden ${
+                  vocalActive
+                    ? "bg-gradient-to-br from-[#eef4ff] via-surface-container-lowest to-[#e6faf6] border-primary-container/35 p-space-md"
+                    : "bg-surface-container-lowest hover:bg-surface-container-low/65 border-outline-variant/30"
+                }`}
+              >
+                {!vocalActive ? (
+                  <button
+                    type="button"
+                    onClick={startVocalTour}
+                    className="w-full px-space-md py-3.5 text-left flex items-center justify-between gap-space-sm group"
+                  >
+                    <div className="flex items-center gap-space-sm min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-tertiary-fixed/70 text-tertiary flex items-center justify-center shadow-sm flex-shrink-0 group-hover:bg-tertiary group-hover:text-on-tertiary transition-colors">
+                        <span className="material-symbols-outlined text-[20px]">
+                          record_voice_over
+                        </span>
+                      </div>
+                      <div className="flex flex-col min-w-0">
+                        <span className="font-title-md text-title-md text-on-surface font-bold truncate">
+                          Vocal Walkthrough
+                        </span>
+                        <span className="font-label-sm text-label-sm text-tertiary font-semibold uppercase tracking-wider">
+                          Gradium AI
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="px-3.5 py-1.5 rounded-full bg-primary-container text-on-primary font-label-sm text-label-sm font-semibold inline-flex items-center gap-1 shadow-sm group-hover:bg-primary transition-colors flex-shrink-0">
+                      <span className="material-symbols-outlined text-[16px]">play_arrow</span>
+                      <span>Listen</span>
+                    </div>
+                  </button>
+                ) : vocalLoadingScript ? (
+                  <div className="flex items-center justify-between gap-2 py-1">
+                    <div className="inline-flex items-center gap-2 text-primary">
+                      <span className="material-symbols-outlined text-[18px] animate-spin">
+                        progress_activity
+                      </span>
+                      <span className="font-label-md text-label-md font-semibold">
+                        Starting Vocal Walkthrough…
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => stopVocalTour(false)}
+                      className="text-outline hover:text-on-surface font-label-sm text-label-sm"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : vocalError ? (
+                  <div className="flex flex-col gap-space-sm">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-error font-label-md text-label-md font-semibold">
+                        <span className="material-symbols-outlined text-[18px]">error</span>
+                        <span>Gradium Voice Unavailable</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => stopVocalTour(false)}
+                        aria-label="Close vocal tour"
+                        className="text-outline hover:text-on-surface"
+                      >
+                        <span className="material-symbols-outlined text-[16px]">close</span>
+                      </button>
+                    </div>
+                    <p className="font-body-sm text-body-sm text-on-error-container bg-error-container rounded-xl px-3 py-2">
+                      {vocalError}
+                    </p>
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={startVocalTour}
+                        className="px-3 py-1.5 rounded-lg bg-primary-container text-on-primary font-label-sm text-label-sm font-semibold hover:bg-primary transition-colors"
+                      >
+                        Retry Vocal Tour
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  /* Active Synchronized Gradium Audio Player */
+                  <div className="flex flex-col gap-space-sm">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="inline-flex items-center gap-2 min-w-0">
+                        {/* Animated Equalizer Bars */}
+                        <div
+                          aria-hidden="true"
+                          className="flex items-end gap-[2px] h-4 px-1.5 py-0.5 rounded-md bg-tertiary-fixed/80"
+                        >
+                          {[0, 0.18, 0.34, 0.12].map((delay, bIdx) => (
+                            <span
+                              key={bIdx}
+                              style={{
+                                animationDelay: `${delay}s`,
+                                animationPlayState: vocalPlaying ? "running" : "paused",
+                              }}
+                              className={`w-[3px] h-3 rounded-full bg-tertiary ${
+                                vocalPlaying ? "vocal-eq-bar" : "opacity-45 scale-y-50"
+                              }`}
+                            />
+                          ))}
+                        </div>
+                        <span className="font-label-sm text-label-sm uppercase tracking-wider text-tertiary font-bold truncate">
+                          {vocalFinished
+                            ? "Walkthrough Complete"
+                            : vocalBuffering
+                              ? "Synthesizing Voice…"
+                              : vocalSteps[vocalStepIdx]?.badge || "Vocal Tour"}
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => stopVocalTour(false)}
+                        title="Stop Vocal Walkthrough"
+                        className="inline-flex items-center gap-0.5 text-outline hover:text-on-surface font-label-sm text-label-sm flex-shrink-0"
+                      >
+                        <span className="material-symbols-outlined text-[15px]">close</span>
+                        <span>Close</span>
+                      </button>
+                    </div>
+
+                    {/* Current Narrated Step Title + Spoken Transcript */}
+                    {vocalSteps[vocalStepIdx] && (
+                      <div className="rounded-xl bg-surface-container-lowest/90 border border-outline-variant/30 p-space-sm flex flex-col gap-1 shadow-sm">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-title-md text-title-md text-primary font-bold truncate">
+                            {vocalSteps[vocalStepIdx].kind === "intro"
+                              ? `Overview: ${vocalSteps[vocalStepIdx].title}`
+                              : vocalSteps[vocalStepIdx].kind === "outro"
+                                ? `Wrap-up: ${vocalSteps[vocalStepIdx].title}`
+                                : vocalSteps[vocalStepIdx].title}
+                          </span>
+                          <select
+                            aria-label="Select Gradium narrator voice"
+                            value={vocalVoiceId}
+                            onChange={(e) => {
+                              const nextVoice = e.target.value;
+                              vocalVoiceRef.current = nextVoice;
+                              setVocalVoiceId(nextVoice);
+                              if (vocalSteps[vocalStepIdx]) {
+                                const sessionId = ++vocalSessionRef.current;
+                                void playVocalStepAt(vocalSteps, vocalStepIdx, sessionId, nextVoice);
+                              }
+                            }}
+                            className="text-[11px] font-semibold text-on-surface-variant bg-surface-container-low hover:bg-surface-container rounded-md px-1.5 py-0.5 border border-outline-variant/40 outline-none cursor-pointer flex-shrink-0"
+                          >
+                            {VOCAL_VOICES.map((v) => (
+                              <option key={v.id} value={v.id}>
+                                {v.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <p className="font-body-sm text-body-sm text-on-surface leading-relaxed">
+                          “{vocalSteps[vocalStepIdx].text}”
+                        </p>
+                      </div>
+                    )}
+
+                    {/* Clickable Segmented Walkthrough Progress (Intro -> Parts -> End) */}
+                    {vocalSteps.length > 0 && (
+                      <div
+                        role="group"
+                        aria-label="Walkthrough segments"
+                        className="flex items-center gap-1 pt-0.5"
+                      >
+                        {vocalSteps.map((st, idx) => {
+                          const isCurrent = idx === vocalStepIdx && !vocalFinished;
+                          const isDone = vocalFinished || idx < vocalStepIdx;
+                          return (
+                            <button
+                              key={st.id}
+                              type="button"
+                              title={`${st.badge}: ${st.title}`}
+                              aria-label={`Jump to ${st.badge}: ${st.title}`}
+                              onClick={() => jumpToVocalStep(idx)}
+                              className={`h-2 flex-1 rounded-full transition-all ${
+                                isCurrent
+                                  ? "bg-primary-container ring-2 ring-primary-fixed"
+                                  : isDone
+                                    ? "bg-tertiary/75 hover:bg-tertiary"
+                                    : "bg-outline-variant/45 hover:bg-outline-variant"
+                              }`}
+                            />
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Playback Transport Controls */}
+                    <div className="flex items-center justify-between gap-space-xs pt-0.5">
+                      <button
+                        type="button"
+                        disabled={vocalStepIdx <= 0 || vocalBuffering}
+                        onClick={() => jumpToVocalStep(Math.max(0, vocalStepIdx - 1))}
+                        className="h-9 px-2.5 rounded-lg bg-surface-container-lowest hover:bg-surface-container text-on-surface disabled:opacity-40 inline-flex items-center gap-1 font-label-sm text-label-sm shadow-sm border border-outline-variant/25 transition-colors"
+                      >
+                        <span className="material-symbols-outlined text-[17px]">skip_previous</span>
+                        <span>Prev</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={vocalBuffering}
+                        onClick={toggleVocalPauseResume}
+                        className="h-9 flex-1 rounded-lg bg-primary-container hover:bg-primary text-on-primary disabled:opacity-60 font-label-md text-label-md font-semibold inline-flex items-center justify-center gap-1.5 shadow-sm transition-colors"
+                      >
+                        <span
+                          className={`material-symbols-outlined text-[18px] ${
+                            vocalBuffering ? "animate-spin" : ""
+                          }`}
+                        >
+                          {vocalBuffering
+                            ? "progress_activity"
+                            : vocalFinished
+                              ? "replay"
+                              : vocalPlaying
+                                ? "pause"
+                                : "play_arrow"}
+                        </span>
+                        <span>
+                          {vocalBuffering
+                            ? "Loading Voice…"
+                            : vocalFinished
+                              ? "Replay Tour"
+                              : vocalPlaying
+                                ? "Pause"
+                                : "Resume"}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={vocalStepIdx >= vocalSteps.length - 1 || vocalBuffering}
+                        onClick={() =>
+                          jumpToVocalStep(Math.min(vocalSteps.length - 1, vocalStepIdx + 1))
+                        }
+                        className="h-9 px-2.5 rounded-lg bg-surface-container-lowest hover:bg-surface-container text-on-surface disabled:opacity-40 inline-flex items-center gap-1 font-label-sm text-label-sm shadow-sm border border-outline-variant/25 transition-colors"
+                      >
+                        <span>Next</span>
+                        <span className="material-symbols-outlined text-[17px]">skip_next</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
+
             <div className="w-full bg-surface-container-lowest rounded-2xl shadow-md border border-outline-variant/25 p-space-lg flex flex-col gap-space-lg">
               {quizMode ? (
                 quizFinished ? (
@@ -1423,6 +2346,12 @@ export default function ExplorerView({
                       <span className="px-2.5 py-0.5 rounded-full bg-primary-fixed text-on-primary-fixed-variant font-label-sm text-label-sm font-semibold">
                         {selectedPart.in_svg ? "Tagged in SVG" : "Additional Component"}
                       </span>
+                      {selectedPart.from_photo && (
+                        <span className="px-2.5 py-0.5 rounded-full bg-tertiary-fixed/80 text-on-tertiary-fixed font-label-sm text-label-sm font-semibold inline-flex items-center gap-1">
+                          <span className="material-symbols-outlined text-[13px]">photo_camera</span>
+                          <span>From your photo</span>
+                        </span>
+                      )}
                       <span className="px-2.5 py-0.5 rounded-full bg-surface-container-high text-on-surface-variant font-label-sm text-label-sm">
                         Part {selectedPart.index + 1} of {diagram.parts.length}
                       </span>
@@ -1672,9 +2601,22 @@ export default function ExplorerView({
                 /* Overview / Empty Selection State */
                 <>
                   <div className="flex flex-col gap-space-xs">
-                    <span className="font-label-sm text-label-sm uppercase tracking-wider text-primary font-semibold">
-                      Diagram Overview
-                    </span>
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="font-label-sm text-label-sm uppercase tracking-wider text-primary font-semibold">
+                        Diagram Overview
+                      </span>
+                      {diagram.photo_origin && (
+                        <span className="px-2.5 py-0.5 rounded-full bg-tertiary-fixed/75 text-on-tertiary-fixed font-label-sm text-label-sm font-semibold inline-flex items-center gap-1">
+                          <span className="material-symbols-outlined text-[13px]">photo_camera</span>
+                          <span>
+                            From photo
+                            {diagram.photo_origin.matched_labels_count > 0
+                              ? ` · ${diagram.photo_origin.matched_labels_count} labels read`
+                              : ""}
+                          </span>
+                        </span>
+                      )}
+                    </div>
                     <h1 className="font-headline-md text-headline-md text-on-surface font-bold tracking-tight">
                       {diagram.title}
                     </h1>

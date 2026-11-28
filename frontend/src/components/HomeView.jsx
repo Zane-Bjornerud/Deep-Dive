@@ -2,16 +2,16 @@ import React, { useEffect, useRef, useState } from "react";
 
 const POPULAR_CHIPS = [
   { emoji: "🌿", label: "Plant Cell", domain: "Biology", query: "Plant cell" },
-  { emoji: "⚙️", label: "Jet Engine Turbofan", domain: "Physics", query: "Turbofan jet engine" },
-  { emoji: "📜", label: "French Revolution", domain: "History", query: "French Revolution Estates-General" },
+  { emoji: "⚙️", label: "Turbofan Jet Engine", domain: "Engineering", query: "Turbofan jet engine" },
   { emoji: "🫀", label: "Human Heart", domain: "Anatomy", query: "Human heart" },
+  { emoji: "👁️", label: "Human Eye", domain: "Anatomy", query: "Human eye" },
 ];
 
 const SUGGESTIONS = [
-  { icon: "favorite", title: "Human Heart & Chambers", domain: "Cardiovascular Anatomy", query: "Human heart" },
-  { icon: "science", title: "Mitochondria & ATP Synthesis", domain: "Cellular Biology", query: "Mitochondrion" },
-  { icon: "flight", title: "Dual-Spool Turbofan Jet Engine", domain: "Thermodynamics", query: "Turbofan jet engine" },
-  { icon: "solar_power", title: "Silicon P-N Junction Solar Cell", domain: "Semiconductor Physics", query: "Photovoltaic solar cell" },
+  { icon: "favorite", title: "Human Heart", domain: "Cardiovascular Anatomy", query: "Human heart" },
+  { icon: "visibility", title: "Human Eye Cross-Section", domain: "Sensory Anatomy", query: "Human eye" },
+  { icon: "flight", title: "Turbofan Jet Engine", domain: "Aerospace Engineering", query: "Turbofan jet engine" },
+  { icon: "solar_power", title: "Silicon Solar Cell", domain: "Hardware & Energy", query: "Silicon solar cell" },
 ];
 
 const PREVIEW_NODES = {
@@ -47,43 +47,47 @@ const PREVIEW_NODES = {
 
 const RECENT_CARDS = [
   {
-    badge: "8 Parts",
-    fields: "Cell Biology • Biochemistry",
-    title: "Mitochondria Inner Membrane & ATP Synthesis",
+    badge: "6 Parts",
+    fields: "Cell Biology • Organelles",
+    title: "Mitochondrion Organelle Structure",
     topic: "Mitochondrion",
-    desc: "Detailed schematic covering oxidative phosphorylation, proton gradients, cristae folds, and ATP synthase.",
+    desc: "Cross-section schematic of the outer membrane, intermembrane space, folded inner cristae, and matrix.",
     stat: "Grounded via Tavily",
     accent: "from-primary-fixed via-surface-container to-tertiary-fixed/40",
     icon: "biotech",
   },
   {
     badge: "7 Parts",
-    fields: "Classical History • Civil Engineering",
-    title: "Flavian Amphitheatre (Colosseum) Architecture",
-    topic: "Roman Colosseum architecture",
-    desc: "Exploded cross-section analysis of underground hypogeum lifts, travertine barrel vaults, and tiered seating.",
+    fields: "Human Anatomy • Optics",
+    title: "Human Eye Anatomical Cross-Section",
+    topic: "Human eye",
+    desc: "Detailed physical cutaway of the cornea, iris, crystalline lens, ciliary body, retina, and optic nerve.",
     stat: "Recursive drill-down",
     accent: "from-secondary-fixed via-surface-container to-surface-container-high",
-    icon: "account_balance",
+    icon: "visibility",
   },
   {
     badge: "6 Parts",
-    fields: "Semiconductor Physics • Energy",
-    title: "Silicon P-N Junction Photovoltaic Cell",
+    fields: "Hardware • Clean Energy",
+    title: "Silicon Photovoltaic Solar Cell",
     topic: "Silicon solar cell",
-    desc: "Photoelectric effect schematic showing anti-reflective coating, n-type/p-type layers, depletion zone, and grid contacts.",
+    desc: "Physical layer cutaway showing anti-reflective glass, front metal grid, n-type/p-type silicon wafers, and back contact.",
     stat: "Vector SVG labels",
     accent: "from-tertiary-fixed/50 via-surface-container to-primary-fixed/60",
     icon: "wb_sunny",
   },
 ];
 
-export default function HomeView({ onExplore, error, onClearError }) {
+export default function HomeView({ onExplore, onExploreImage, error, onClearError }) {
   const [query, setQuery] = useState("");
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [activePreview, setActivePreview] = useState("chloroplast");
+  const [isDraggingImage, setIsDraggingImage] = useState(false);
   const searchBoxRef = useRef(null);
   const inputRef = useRef(null);
+  const fileInputRef = useRef(null);
+  const queryRef = useRef("");
+  queryRef.current = query;
 
   useEffect(() => {
     const onKeyDown = (e) => {
@@ -93,9 +97,24 @@ export default function HomeView({ onExplore, error, onClearError }) {
         inputRef.current?.select();
       }
     };
+    const onPaste = (e) => {
+      const items = Array.from(e.clipboardData?.items || []);
+      const imgItem = items.find((it) => it.type && it.type.startsWith("image/"));
+      if (!imgItem) return;
+      const file = imgItem.getAsFile();
+      if (file && onExploreImage) {
+        e.preventDefault();
+        setShowSuggestions(false);
+        onExploreImage(file, queryRef.current);
+      }
+    };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+    window.addEventListener("paste", onPaste);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("paste", onPaste);
+    };
+  }, [onExploreImage]);
 
   useEffect(() => {
     const onClickOutside = (e) => {
@@ -113,6 +132,39 @@ export default function HomeView({ onExplore, error, onClearError }) {
     if (!clean) return;
     setShowSuggestions(false);
     onExplore(clean, []);
+  };
+
+  const handlePhotoPick = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !onExploreImage) return;
+    setShowSuggestions(false);
+    onExploreImage(file, query);
+  };
+
+  const handleDragOver = (e) => {
+    if (Array.from(e.dataTransfer?.types || []).includes("Files")) {
+      e.preventDefault();
+      setIsDraggingImage(true);
+    }
+  };
+
+  const handleDragLeave = (e) => {
+    if (!e.currentTarget.contains(e.relatedTarget)) {
+      setIsDraggingImage(false);
+    }
+  };
+
+  const handleDrop = (e) => {
+    e.preventDefault();
+    setIsDraggingImage(false);
+    const file = Array.from(e.dataTransfer?.files || []).find(
+      (f) => (f.type && f.type.startsWith("image/")) || /\.(png|jpe?g|webp)$/i.test(f.name || "")
+    );
+    if (file && onExploreImage) {
+      setShowSuggestions(false);
+      onExploreImage(file, query);
+    }
   };
 
   const preview = PREVIEW_NODES[activePreview];
@@ -135,19 +187,36 @@ export default function HomeView({ onExplore, error, onClearError }) {
             Click any part. <span className="text-primary-container">Go deeper.</span>
           </h1>
           <p className="mt-space-md max-w-xl font-body-lg text-body-lg text-on-surface-variant">
-            Unravel complex bio-systems, physical machinery, and scientific concepts through multi-layered, interactive diagrams grounded in real sources.
+            Unravel biological organs, cellular structures, and physical machinery through multi-layered, interactive diagrams grounded in real sources.
           </p>
 
-          {/* Search Form */}
+          {/* Search Form + Textbook/Sketch Photo Drop & Upload */}
           <form
             ref={searchBoxRef}
             onSubmit={submitSearch}
+            onDragOver={handleDragOver}
+            onDragLeave={handleDragLeave}
+            onDrop={handleDrop}
             className="w-full max-w-2xl mt-space-xl relative"
           >
-            <div className="relative flex items-center w-full bg-surface-container-lowest rounded-2xl shadow-md border border-outline-variant/40 transition-all duration-200 focus-within:shadow-xl focus-within:ring-2 focus-within:ring-primary-container/30">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              onChange={handlePhotoPick}
+              className="hidden"
+            />
+
+            <div
+              className={`relative flex items-center w-full bg-surface-container-lowest rounded-2xl shadow-md border transition-all duration-200 focus-within:shadow-xl focus-within:ring-2 focus-within:ring-primary-container/30 ${
+                isDraggingImage
+                  ? "border-primary-container ring-4 ring-primary-fixed bg-primary-fixed/20"
+                  : "border-outline-variant/40"
+              }`}
+            >
               <div className="pl-space-lg text-on-surface-variant flex items-center justify-center">
                 <span className="material-symbols-outlined text-[24px] text-primary-container">
-                  search
+                  {isDraggingImage ? "upload_file" : "search"}
                 </span>
               </div>
               <input
@@ -161,11 +230,24 @@ export default function HomeView({ onExplore, error, onClearError }) {
                   setQuery(e.target.value);
                   setShowSuggestions(true);
                 }}
-                placeholder="Type any topic… e.g. human heart, plant cell, turbofan jet engine"
-                className="w-full bg-transparent py-4 pl-space-md pr-28 text-on-surface font-body-md text-body-md placeholder:text-outline focus:outline-none"
+                placeholder={
+                  isDraggingImage
+                    ? "Drop textbook page, slide, or sketch to generate an interactive diagram…"
+                    : "Search any physical object—or upload/paste a diagram photo…"
+                }
+                className="w-full bg-transparent py-4 pl-space-md pr-44 text-on-surface font-body-md text-body-md placeholder:text-outline focus:outline-none"
               />
               <div className="absolute right-3 flex items-center gap-1.5">
-                <kbd className="hidden sm:inline-flex items-center px-2 py-1 bg-surface-container text-on-surface-variant font-code-inline text-code-inline rounded-md shadow-sm">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  title="Upload or snap a textbook figure, slide, or sketch (or drop / paste ⌘V)"
+                  className="h-9 px-2.5 rounded-xl bg-surface-container-low hover:bg-primary-fixed/60 text-primary border border-outline-variant/35 flex items-center gap-1 font-label-sm text-label-sm font-semibold transition-colors shadow-sm"
+                >
+                  <span className="material-symbols-outlined text-[18px]">add_a_photo</span>
+                  <span className="hidden sm:inline">Photo</span>
+                </button>
+                <kbd className="hidden md:inline-flex items-center px-2 py-1 bg-surface-container text-on-surface-variant font-code-inline text-code-inline rounded-md shadow-sm">
                   ⌘K
                 </kbd>
                 <button
@@ -176,6 +258,13 @@ export default function HomeView({ onExplore, error, onClearError }) {
                   <span className="material-symbols-outlined text-[18px]">arrow_forward</span>
                 </button>
               </div>
+            </div>
+
+            <div className="mt-2 flex items-center justify-center gap-1.5 text-outline font-label-sm text-label-sm">
+              <span className="material-symbols-outlined text-[15px] text-primary">photo_camera</span>
+              <span>
+                Upload, drag &amp; drop, or paste (<kbd className="font-code-inline">⌘V</kbd>) a textbook page, lecture slide, or sketch to explode it
+              </span>
             </div>
 
             {showSuggestions && (

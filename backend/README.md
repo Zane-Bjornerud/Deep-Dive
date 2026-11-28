@@ -19,7 +19,7 @@ POST /diagram {topic, parent_path}
 cd backend
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env          # then paste your three keys into .env
+cp .env.example .env          # then paste your keys (ESPRESSO, GEMINI, TAVILY, GRADIUM) into .env
 uvicorn app.main:app --reload --port 8080
 ```
 

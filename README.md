@@ -1,6 +1,6 @@
 # Diagram Explorer
 
-> **Big Berlin Hack — F13 Track** · Interactive, infinitely zoomable textbook diagrams powered by **F13 Espresso**, **Google Gemini 4**, **Tavily**, and **Aikido**.
+> **Big Berlin Hack — F13 Track** · Interactive, infinitely zoomable textbook diagrams powered by **F13 Espresso**, **Google Gemini 4**, **Tavily**, **Gradium**, and **Aikido**.
 
 ## The Pitch
 
@@ -28,7 +28,8 @@ POST /diagram { topic, parent_path }
 
 - **F13 Espresso** — Server-only SVG generation behind an `asyncio.Semaphore(2)` rate limiter (`~2 req/s`, 48h rotating key in Secret Manager / `.env`).
 - **Google Gemini 4 + Decisions API** — Right-sized model per job (`MODEL_IDS` in `backend/app/config.py`): `gemini-decision-1` for zero-output-token gating, `gemini-4-hydrogen` (`low`) for fast free-tier planning, and `gemini-4-neon` (`medium`) as a one-shot schema validation fallback.
-- **Tavily** — Grounds every part's explanation in real, citable web URLs.
+- **Tavily** — Grounds every part's explanation and failure-mode simulation in real, citable web URLs.
+- **Gradium** — Powers the guided **Vocal Walkthrough**, synthesizing natural speech with a smooth introduction, synced part-by-part transitions across the SVG, and a cohesive wrap-up.
 - **Aikido Security** — Zero secrets in code, strict SVG sanitization before DOM injection, input length bounds, locked CORS (`ALLOWED_ORIGINS`), and a non-root Docker user.
 
 ---

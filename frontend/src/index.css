@@ -16,6 +16,21 @@
   }
 }
 
+@keyframes vocalWave {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.vocal-eq-bar {
+  transform-origin: bottom center;
+  animation: vocalWave 0.9s ease-in-out infinite;
+}
+
 /* Make sanitized server SVGs responsive and turn every [data-part] label into a clear clickable pill */
 .diagram-svg-stage svg {
   width: 100%;
@@ -32,6 +47,46 @@
   outline: none;
 }
 
+/* Interactive hotspots overlaid directly onto uploaded photos/figures */
+.diagram-svg-stage .diagram-photo-hotspot {
+  fill: rgba(67, 56, 202, 0.01);
+  stroke: rgba(67, 56, 202, 0.22);
+  stroke-width: 1.3px;
+  cursor: pointer;
+  transition: fill 160ms ease, stroke 160ms ease, stroke-width 160ms ease, filter 160ms ease;
+}
+
+.diagram-svg-stage .diagram-photo-hotspot:hover {
+  fill: rgba(67, 56, 202, 0.08);
+  stroke: #4338ca;
+  stroke-width: 2px;
+  filter: drop-shadow(0 0 6px rgba(67, 56, 202, 0.35));
+}
+
+.diagram-svg-stage svg[data-photo-diagram="true"][data-has-selection="true"] .diagram-photo-hotspot:not([data-part-shape-active="true"]):not([data-part-shape-affected="true"]) {
+  fill: transparent !important;
+  stroke: transparent !important;
+  opacity: 1 !important;
+}
+
+.diagram-svg-stage svg[data-photo-diagram="true"] .diagram-photo-hotspot[data-part-shape-active="true"] {
+  fill: rgba(67, 56, 202, 0.06) !important;
+  stroke: #4338ca !important;
+  stroke-width: 2.6px !important;
+  filter: drop-shadow(0 0 10px rgba(67, 56, 202, 0.6)) !important;
+}
+
+.diagram-svg-stage svg[data-photo-diagram="true"] .diagram-photo-hotspot[data-part-shape-affected="true"] {
+  fill: rgba(245, 158, 11, 0.14) !important;
+  stroke: #d97706 !important;
+  stroke-width: 2.4px !important;
+  filter: drop-shadow(0 0 8px rgba(217, 119, 6, 0.55)) !important;
+}
+
+.diagram-svg-stage svg[data-has-selection="true"] .diagram-photo-dim-veil {
+  opacity: 1 !important;
+}
+
 /* Interactive visual shapes inside the diagram */
 .diagram-svg-stage [data-part-shape],
 .diagram-svg-stage [data-shared-part-shape] {
@@ -43,13 +98,21 @@
   filter: brightness(1.07) drop-shadow(0 0 6px rgba(67, 56, 202, 0.35));
 }
 
-/* When a part with a distinct SVG shape is selected, softly dim non-selected shapes so the active part pops */
-.diagram-svg-stage svg[data-has-selection="true"][data-selection-mode="shape"] path:not([data-part-shape-active="true"]),
+.diagram-svg-stage .diagram-native-leader {
+  transition: stroke 150ms ease, stroke-width 150ms ease, filter 150ms ease;
+}
+
+/* Softly dim non-selected shapes on EVERY selection so the active shape pops consistently */
+.diagram-svg-stage svg[data-has-selection="true"][data-selection-mode="shape"] path:not([data-part-shape-active="true"]):not([data-part-active="true"]),
 .diagram-svg-stage svg[data-has-selection="true"][data-selection-mode="shape"] polygon:not([data-part-shape-active="true"]),
 .diagram-svg-stage svg[data-has-selection="true"][data-selection-mode="shape"] ellipse:not([data-part-shape-active="true"]),
-.diagram-svg-stage svg[data-has-selection="true"][data-selection-mode="shape"] circle:not([data-part-shape-active="true"]),
-.diagram-svg-stage svg[data-has-selection="true"][data-selection-mode="shape"] rect:not([data-part-shape-active="true"]):not(.diagram-label-pill) {
+.diagram-svg-stage svg[data-has-selection="true"][data-selection-mode="shape"] circle:not([data-part-shape-active="true"]):not([data-part-active="true"]),
+.diagram-svg-stage svg[data-has-selection="true"][data-selection-mode="shape"] rect:not([data-part-shape-active="true"]):not(.diagram-label-pill):not(.diagram-schematic-frame) {
   opacity: 0.42;
+}
+
+.diagram-svg-stage svg[data-schematic-diagram="true"][data-has-selection="true"] .diagram-schematic-edges {
+  opacity: 0.55;
 }
 
 /* Keep label pills, pointers, anchors, and spotlight rings at crisp 100% opacity */
@@ -79,11 +142,18 @@
 .diagram-svg-stage .diagram-injected-label[data-part-affected="true"] .diagram-label-pill {
   fill: #fef3c7 !important;
   stroke: #d97706 !important;
-  stroke-width: 1.6;
+  stroke-width: 1.7;
 }
 
-.diagram-svg-stage .diagram-injected-label[data-part-affected="true"] .diagram-label-dot {
-  fill: #d97706;
+.diagram-svg-stage .diagram-injected-label[data-part-affected="true"] .diagram-label-leader,
+.diagram-svg-stage .diagram-native-leader[data-part-affected="true"] {
+  stroke: #d97706 !important;
+  stroke-width: 2.2px !important;
+}
+
+.diagram-svg-stage .diagram-injected-label[data-part-affected="true"] .diagram-label-anchor,
+.diagram-svg-stage [data-part-anchor-dot][data-part-affected="true"] {
+  fill: #d97706 !important;
 }
 
 /* Blind-Label Quiz Mode SVG states */
@@ -176,7 +246,7 @@
   filter: drop-shadow(0 0 5px rgba(67, 56, 202, 0.5));
 }
 
-/* Active / selected state matching Stitch's Deep Indigo selected label badge & pointer */
+/* Active / selected state: ONE uniform style across every part (pill + solid leader line + anchor dot) */
 .diagram-svg-stage .diagram-injected-label[data-part-active="true"] .diagram-label-pill {
   fill: #4338ca !important;
   stroke: #2a14b4 !important;
@@ -191,23 +261,16 @@
   font-weight: 700 !important;
 }
 
-.diagram-svg-stage .diagram-injected-label[data-part-active="true"] .diagram-label-dot {
-  fill: #89f5e7;
+.diagram-svg-stage .diagram-injected-label[data-part-active="true"] .diagram-label-leader,
+.diagram-svg-stage .diagram-native-leader[data-part-active="true"] {
+  stroke: #4338ca !important;
+  stroke-dasharray: none !important;
+  stroke-width: 2.4px !important;
+  filter: drop-shadow(0 0 4px rgba(67, 56, 202, 0.3));
 }
 
-.diagram-svg-stage .diagram-injected-label[data-part-active="true"] .diagram-label-leader {
-  stroke: #4338ca;
-  stroke-dasharray: none;
-  stroke-width: 2.4;
-}
-
-.diagram-svg-stage .diagram-injected-label[data-part-active="true"] .diagram-label-anchor-ring {
-  fill: #4338ca;
-  stroke: #ffffff;
-  filter: drop-shadow(0 0 8px rgba(67, 56, 202, 0.65));
-}
-
-.diagram-svg-stage .diagram-injected-label[data-part-active="true"] .diagram-label-anchor {
-  fill: #89f5e7;
+.diagram-svg-stage .diagram-injected-label[data-part-active="true"] .diagram-label-anchor,
+.diagram-svg-stage [data-part-anchor-dot][data-part-active="true"] {
+  fill: #4338ca !important;
 }
 

@@ -13,9 +13,9 @@ export default function Header({
   const [openDrawer, setOpenDrawer] = useState(null); // "saved" | "curriculum" | "help" | null
 
   const curriculumGroups = [
-    { category: "Anatomy & Biology", topics: ["Human heart", "Plant cell", "Neuron synapse"] },
-    { category: "Physics & Engineering", topics: ["Turbofan jet engine", "Silicon solar cell", "Nuclear tokamak"] },
-    { category: "Earth & History", topics: ["Plate tectonics subduction", "Roman Colosseum", "Water cycle"] },
+    { category: "Anatomy & Biology", topics: ["Human heart", "Human eye", "Plant cell"] },
+    { category: "Machines & Hardware", topics: ["Turbofan jet engine", "Electric motor", "Silicon solar cell"] },
+    { category: "Natural & Built Structures", topics: ["Flower anatomy", "Stratovolcano", "Acoustic guitar"] },
   ];
 
   const toggle = (name) => setOpenDrawer((prev) => (prev === name ? null : name));
