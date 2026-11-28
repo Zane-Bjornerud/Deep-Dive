@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import config, espresso, gate, locator, planner, sources, svg_tools, what_if
+from . import config, espresso, gate, locator, part_detail, planner, sources, svg_tools, what_if
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -33,10 +33,16 @@ class WhatIfRequest(BaseModel):
     other_parts: list[str] = Field(default_factory=list, max_length=20)
 
 
+class PartDetailRequest(BaseModel):
+    part: str = Field(min_length=1, max_length=120)
+    path: list[str] = Field(min_length=1, max_length=12)
+
+
 # Tiny in-memory LRU cache: clicking back to a part you've seen is instant,
 # and repeated demo clicks don't burn API quota. Resets when the server restarts.
 _cache: OrderedDict[str, dict] = OrderedDict()
 _what_if_cache: OrderedDict[str, dict] = OrderedDict()
+_part_detail_cache: OrderedDict[str, dict] = OrderedDict()
 _raw_svg_hashes: dict[str, str] = {}
 CACHE_SIZE = 200
 
@@ -144,9 +150,14 @@ async def diagram(req: DiagramRequest):
 
     espresso_ms = int((time.perf_counter() - t_espresso) * 1000)
 
-    svg, svg_labels, in_svg = svg_tools.tag_native_parts(clean_svg, labels)
+    svg, svg_labels, in_svg, extra_native_labels = svg_tools.tag_native_parts(
+        clean_svg,
+        labels,
+        promote_unplanned=True,
+        diagram_topic=topic,
+    )
 
-    # Locate exact (anchor_x, anchor_y) points inside the SVG for any parts Espresso didn't label
+    # Locate exact (anchor_x, anchor_y) points inside the SVG for any planned parts Espresso didn't label
     missing = [(i, label) for i, label in enumerate(labels) if i not in in_svg]
     locate_ms = 0
     locate_context = f"{plan.title} ({' > '.join(path + [topic])})" if path else plan.title
@@ -163,7 +174,7 @@ async def diagram(req: DiagramRequest):
 
     total_ms = int((time.perf_counter() - t0) * 1000)
     logger.info(
-        "diagram topic=%r total=%dms (gate=%d tavily=%d plan=%d espresso=%d locate=%d missing=%d dup_zoom=%s)",
+        "diagram topic=%r total=%dms (gate=%d tavily=%d plan=%d espresso=%d locate=%d missing=%d promoted_svg=%d dup_zoom=%s)",
         topic,
         total_ms,
         gate_ms,
@@ -172,8 +183,43 @@ async def diagram(req: DiagramRequest):
         espresso_ms,
         locate_ms,
         len(missing),
+        len(extra_native_labels),
         duplicated_parent,
     )
+
+    parts_payload = [
+        {
+            "index": i,
+            "label": p.label,
+            "description": p.description,
+            "lazy": False,
+            "sources": [
+                {"title": found[n]["title"], "url": found[n]["url"]}
+                for n in dict.fromkeys(p.sources)  # dedupe, keep order
+                if 0 <= n < len(found)
+            ],
+            "in_svg": i in in_svg,
+            # "Dive deeper": POST this body back to /diagram as-is
+            "dive_deeper": {"topic": p.label, "parent_path": path + [topic]},
+        }
+        for i, p in enumerate(plan.parts)
+    ]
+
+    # Promote every unplanned native <text> label in Espresso's SVG as a clickable lazy-loaded part
+    base_len = len(parts_payload)
+    for k, extra_label in enumerate(extra_native_labels):
+        idx = base_len + k
+        parts_payload.append(
+            {
+                "index": idx,
+                "label": extra_label,
+                "description": "",
+                "lazy": True,
+                "sources": [],
+                "in_svg": True,
+                "dive_deeper": {"topic": extra_label, "parent_path": path + [topic]},
+            }
+        )
 
     result = {
         "topic": topic,
@@ -181,22 +227,7 @@ async def diagram(req: DiagramRequest):
         "title": plan.title,
         "summary": plan.summary,
         "svg": svg,
-        "parts": [
-            {
-                "index": i,
-                "label": p.label,
-                "description": p.description,
-                "sources": [
-                    {"title": found[n]["title"], "url": found[n]["url"]}
-                    for n in dict.fromkeys(p.sources)  # dedupe, keep order
-                    if 0 <= n < len(found)
-                ],
-                "in_svg": i in in_svg,
-                # "Dive deeper": POST this body back to /diagram as-is
-                "dive_deeper": {"topic": p.label, "parent_path": path + [topic]},
-            }
-            for i, p in enumerate(plan.parts)
-        ],
+        "parts": parts_payload,
         "svg_labels": svg_labels,
         "sources": [{"title": s["title"], "url": s["url"]} for s in found],
     }
@@ -263,4 +294,58 @@ async def what_if_endpoint(req: WhatIfRequest):
     if len(_what_if_cache) > CACHE_SIZE:
         _what_if_cache.popitem(last=False)
     return result
+
+
+@app.post("/part-detail")
+async def part_detail_endpoint(req: PartDetailRequest):
+    t0 = time.perf_counter()
+    part = req.part.strip()
+    if not part:
+        raise HTTPException(400, "Part cannot be empty.")
+    path = [p.strip()[:120] for p in req.path if p.strip()]
+    diagram_key = " > ".join(path).lower()
+    detail_key = f"{diagram_key} :: {part.lower()}"
+
+    if detail_key in _part_detail_cache:
+        _part_detail_cache.move_to_end(detail_key)
+        return _part_detail_cache[detail_key]
+
+    query = _build_search_query(part, path)
+    try:
+        found = await sources.search(query, max_results=3)
+    except Exception:
+        found = []
+
+    try:
+        detail = await part_detail.describe_part(part, path, found)
+    except Exception as e:
+        raise HTTPException(502, f"Part description failed: {e}")
+
+    resolved_sources = [
+        {"title": found[n]["title"], "url": found[n]["url"]}
+        for n in dict.fromkeys(detail.sources)
+        if 0 <= n < len(found)
+    ] or [{"title": s["title"], "url": s["url"]} for s in found[:2]]
+
+    payload = {
+        "part": part,
+        "path": path,
+        "description": detail.description,
+        "sources": resolved_sources,
+    }
+
+    # Backfill into _cache so reloading this diagram keeps the hydrated description
+    if diagram_key in _cache:
+        for p_obj in _cache[diagram_key].get("parts", []):
+            if p_obj.get("label", "").strip().lower() == part.lower():
+                p_obj["description"] = detail.description
+                p_obj["sources"] = resolved_sources
+                p_obj["lazy"] = False
+
+    logger.info("part-detail part=%r path=%r total=%dms", part, path, int((time.perf_counter() - t0) * 1000))
+
+    _part_detail_cache[detail_key] = payload
+    if len(_part_detail_cache) > CACHE_SIZE:
+        _part_detail_cache.popitem(last=False)
+    return payload
 

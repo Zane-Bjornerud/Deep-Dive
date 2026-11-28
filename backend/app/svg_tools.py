@@ -37,8 +37,43 @@ def sanitize(svg: str) -> str:
     return svg
 
 
+_SYNONYM_PAIRS = [
+    ("bicuspid", "mitral"),
+    ("bicuspid valve", "mitral valve"),
+    ("combustor", "combustion chamber"),
+    ("erythrocyte", "red blood cell"),
+    ("leukocyte", "white blood cell"),
+    ("thrombocyte", "platelet"),
+    ("tympanic membrane", "eardrum"),
+    ("trachea", "windpipe"),
+    ("larynx", "voice box"),
+    ("oesophagus", "esophagus"),
+]
+
+_NON_PART_RE = re.compile(
+    r"^(?:"
+    r"\d+[\.\):\-]?\s|"  # numbered steps like '1. Intake'
+    r"\(?[a-z0-9]\)$|"   # figure markers like '(a)'
+    r"scale\b|fig\.?\b|figure\b|legend\b|key\b|source:|"
+    r"(?:oxygenated|deoxygenated|arterial|venous)\s+blood$"
+    r")",
+    re.IGNORECASE,
+)
+_PURE_UNIT_RE = re.compile(
+    r"^[-+]?\d+(?:\.\d+)?\s*(?:%|°[cf]?|mm|cm|m|km|nm|µm|um|ms|s|hz|khz|mhz|v|kv|w|kw|mw|pa|kpa|mpa|bar|atm)?$",
+    re.IGNORECASE,
+)
+
+
 def _norm(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
+
+
+def _canonical(s: str) -> str:
+    out = f" {_norm(s)} "
+    for a, b in _SYNONYM_PAIRS:
+        out = out.replace(f" {a} ", f" {b} ")
+    return out.strip()
 
 
 def _singular(s: str) -> str:
@@ -51,19 +86,32 @@ def _singular(s: str) -> str:
     return s
 
 
+def is_explorable_svg_label(raw_text: str) -> bool:
+    """Return True for genuine diagram component labels and False for legends, step numbers, or units."""
+    cleaned = re.sub(r"\s+", " ", raw_text).strip()
+    if len(cleaned) < 3 or len(cleaned) > 42:
+        return False
+    if len(cleaned.split()) > 5:
+        return False
+    if _PURE_UNIT_RE.match(cleaned) or _NON_PART_RE.search(cleaned):
+        return False
+    alpha_chars = sum(ch.isalpha() for ch in cleaned)
+    return alpha_chars >= 3
+
+
 def _match(text: str, labels: list[str]) -> int:
-    t = _norm(text)
+    t = _canonical(text)
     if len(t) < 2:
         return -1
 
-    norms = [_norm(label) for label in labels]
+    norms = [_canonical(label) for label in labels]
 
-    # 1. Exact normalized match (handles 2-char scientific labels like ER, pH, DNA, ATP)
+    # 1. Exact canonical/synonym match (handles ER, pH, DNA, and Bicuspid <-> Mitral)
     for i, n in enumerate(norms):
         if n and t == n:
             return i
 
-    # 2. Singular/plural exact match
+    # 2. Singular/plural canonical match
     ts = " ".join(_singular(w) for w in t.split())
     for i, n in enumerate(norms):
         ns = " ".join(_singular(w) for w in n.split())
@@ -311,23 +359,45 @@ def extract_geometry_summary(svg: str, max_items: int = 38) -> str:
     return "\n".join(lines)
 
 
-def tag_native_parts(svg: str, labels: list[str]) -> tuple[str, list[str], set[int]]:
-    """Tag any existing <text> nodes in Espresso's SVG that match planned part labels."""
+def tag_native_parts(
+    svg: str,
+    labels: list[str],
+    *,
+    promote_unplanned: bool = False,
+    diagram_topic: str = "",
+) -> tuple[str, list[str], set[int], list[str]]:
+    """Tag <text> nodes matching planned labels, and optionally promote any extra real SVG labels as lazy parts."""
     found: set[int] = set()
     svg_labels: list[str] = []
+    extra_labels: list[str] = []
+    extra_index_by_key: dict[str, int] = {}
+    topic_canon = _canonical(diagram_topic) if diagram_topic else ""
 
     def replace(m: re.Match) -> str:
         attrs, inner = m.group(1), m.group(2)
-        text = _TAG_RE.sub(" ", inner).strip()
+        text = re.sub(r"\s+", " ", _TAG_RE.sub(" ", inner)).strip()
         if text:
             svg_labels.append(text)
         i = _match(text, labels)
-        if i < 0:
-            return m.group(0)
-        found.add(i)
-        return f'<text{attrs} data-part="{i}" role="button" tabindex="0">{inner}</text>'
+        if i >= 0:
+            found.add(i)
+            return f'<text{attrs} data-part="{i}" role="button" tabindex="0">{inner}</text>'
 
-    return _TEXT_RE.sub(replace, svg), svg_labels, found
+        if promote_unplanned and text and is_explorable_svg_label(text):
+            canon = _canonical(text)
+            if canon and canon != topic_canon:
+                if canon not in extra_index_by_key:
+                    new_idx = len(labels) + len(extra_labels)
+                    extra_index_by_key[canon] = new_idx
+                    extra_labels.append(text)
+                else:
+                    new_idx = extra_index_by_key[canon]
+                found.add(new_idx)
+                return f'<text{attrs} data-part="{new_idx}" role="button" tabindex="0">{inner}</text>'
+
+        return m.group(0)
+
+    return _TEXT_RE.sub(replace, svg), svg_labels, found, extra_labels
 
 
 def inject_pointed_labels(
@@ -529,7 +599,7 @@ def zoom_viewbox_to_anchors(svg: str, items: list[dict]) -> str:
 
 def tag_parts(svg: str, labels: list[str]) -> tuple[str, list[str], set[int]]:
     """Backwards-compatible helper: tags native labels and places any missing ones with default anchors."""
-    tagged, svg_labels, found = tag_native_parts(svg, labels)
+    tagged, svg_labels, found, _ = tag_native_parts(svg, labels)
     missing = [(i, label) for i, label in enumerate(labels) if i not in found]
     if missing:
         vx, vy, vw, vh = parse_viewbox(tagged)

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { cacheKeyFor, fetchDiagram } from "./api";
+import { cacheKeyFor, fetchDiagram, fetchPartDetail } from "./api";
 import ExplorerView from "./components/ExplorerView";
 import Header from "./components/Header";
 import HomeView from "./components/HomeView";
@@ -18,6 +18,7 @@ export default function App() {
 
   // Client-side path cache mirrors backend LRU so breadcrumb & tab switches are 0ms
   const cacheRef = useRef(new Map());
+  const hydratingRef = useRef(new Set());
   const requestIdRef = useRef(0);
 
   useEffect(() => {
@@ -114,9 +115,46 @@ export default function App() {
     });
   };
 
+  const hydrateLazyPart = async (layerKey, partIdx, diagramSnap) => {
+    const partObj = diagramSnap?.parts?.[partIdx];
+    if (!partObj || !partObj.lazy || partObj.description) return;
+    const inflightKey = `${layerKey}::${partIdx}`;
+    if (hydratingRef.current.has(inflightKey)) return;
+    hydratingRef.current.add(inflightKey);
+
+    try {
+      const detail = await fetchPartDetail(partObj.label, diagramSnap.path);
+      setOpenLayers((prev) =>
+        prev.map((entry) => {
+          if (entry.key !== layerKey) return entry;
+          const nextParts = entry.diagram.parts.map((p) =>
+            p.index === partIdx
+              ? {
+                  ...p,
+                  description: detail.description,
+                  sources: detail.sources || [],
+                  lazy: false,
+                }
+              : p
+          );
+          const updatedDiagram = { ...entry.diagram, parts: nextParts };
+          cacheRef.current.set(layerKey, updatedDiagram);
+          return { ...entry, diagram: updatedDiagram };
+        })
+      );
+    } catch {
+      // Leave fallback text in ExplorerView if offline
+    } finally {
+      hydratingRef.current.delete(inflightKey);
+    }
+  };
+
   const handleSelectPart = (index) => {
     if (!activeLayerKey) return;
     setSelectedByLayer((prev) => ({ ...prev, [activeLayerKey]: index }));
+    if (index !== null && currentDiagram) {
+      hydrateLazyPart(activeLayerKey, index, currentDiagram);
+    }
   };
 
   const handleGoHome = () => {
@@ -222,6 +260,11 @@ export default function App() {
             onCloseLayer={handleCloseLayer}
             selectedPartIndex={selectedPartIndex}
             onSelectPart={handleSelectPart}
+            onHydratePart={(idx) =>
+              activeLayerKey && currentDiagram
+                ? hydrateLazyPart(activeLayerKey, idx, currentDiagram)
+                : undefined
+            }
             onExplore={handleExplore}
             onGoHome={handleGoHome}
             isSaved={isCurrentSaved}

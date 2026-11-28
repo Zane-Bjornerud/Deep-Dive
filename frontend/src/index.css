@@ -86,6 +86,52 @@
   fill: #d97706;
 }
 
+/* Blind-Label Quiz Mode SVG states */
+.diagram-svg-stage .diagram-injected-label[data-quiz-masked="true"] .diagram-label-pill {
+  fill: #e5eeff !important;
+  stroke: #4338ca !important;
+  stroke-width: 1.5;
+  stroke-dasharray: 4 2;
+}
+
+.diagram-svg-stage .diagram-injected-label[data-quiz-masked="true"] .diagram-label-text {
+  fill: #2a14b4 !important;
+  font-weight: 700 !important;
+}
+
+.diagram-svg-stage .diagram-injected-label[data-quiz-solved="true"] .diagram-label-pill {
+  fill: #d1fae5 !important;
+  stroke: #005c54 !important;
+  stroke-width: 1.8;
+  stroke-dasharray: none;
+}
+
+.diagram-svg-stage .diagram-injected-label[data-quiz-solved="true"] .diagram-label-text {
+  fill: #00423c !important;
+  font-weight: 700 !important;
+}
+
+.diagram-svg-stage .diagram-injected-label[data-quiz-solved="true"] .diagram-label-dot {
+  fill: #005c54 !important;
+}
+
+.diagram-svg-stage .diagram-injected-label[data-quiz-wrong="true"] .diagram-label-pill {
+  fill: #ffdad6 !important;
+  stroke: #ba1a1a !important;
+  stroke-width: 2;
+  stroke-dasharray: none;
+}
+
+.diagram-svg-stage .diagram-injected-label[data-quiz-wrong="true"] .diagram-label-text {
+  fill: #93000a !important;
+}
+
+.diagram-svg-stage [data-quiz-wrong-shape="true"] {
+  stroke: #ba1a1a !important;
+  stroke-width: 2.5px !important;
+  filter: drop-shadow(0 0 10px rgba(186, 26, 26, 0.6)) !important;
+}
+
 .diagram-svg-stage .diagram-label-pill {
   fill: rgba(239, 244, 255, 0.96);
   stroke: #c7c4d7;

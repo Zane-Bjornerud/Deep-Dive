@@ -1,6 +1,29 @@
 import React, { useEffect, useRef, useState } from "react";
 import { fetchWhatIf, getHostname, isSafeHttpUrl } from "../api";
 
+function shuffleIndices(count) {
+  const arr = Array.from({ length: count }, (_, i) => i);
+  for (let i = arr.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function redactLabelInText(text, label) {
+  if (!text || !label) return text;
+  const escapedFull = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  let out = text.replace(new RegExp(escapedFull, "gi"), "_____");
+  label
+    .split(/\s+/)
+    .filter((w) => w.length >= 4)
+    .forEach((word) => {
+      const esc = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      out = out.replace(new RegExp(`\\b${esc}s?\\b`, "gi"), "_____");
+    });
+  return out;
+}
+
 export default function ExplorerView({
   diagram,
   openLayers,
@@ -9,6 +32,7 @@ export default function ExplorerView({
   onCloseLayer,
   selectedPartIndex,
   onSelectPart,
+  onHydratePart,
   onExplore,
   onGoHome,
   isSaved,
@@ -24,6 +48,18 @@ export default function ExplorerView({
   const [whatIfError, setWhatIfError] = useState("");
   const whatIfCacheRef = useRef(new Map());
 
+  // Blind-Label Quiz Mode state
+  const [quizMode, setQuizMode] = useState(false);
+  const [quizOrder, setQuizOrder] = useState([]);
+  const [quizStep, setQuizStep] = useState(0);
+  const [quizSolved, setQuizSolved] = useState([]); // part indexes solved
+  const [quizFirstTryCount, setQuizFirstTryCount] = useState(0);
+  const [quizMissedCurrent, setQuizMissedCurrent] = useState(false);
+  const [quizShowClue, setQuizShowClue] = useState(false);
+  const [quizFeedback, setQuizFeedback] = useState(null); // { type: "correct" | "wrong" | "revealed", message: string }
+  const [wrongFlashIdx, setWrongFlashIdx] = useState(null);
+  const wrongTimerRef = useRef(null);
+
   const svgHostRef = useRef(null);
   const canvasFrameRef = useRef(null);
   const searchInputRef = useRef(null);
@@ -34,9 +70,13 @@ export default function ExplorerView({
       ? diagram.parts[selectedPartIndex]
       : null;
 
-  // Reset zoom when a new diagram arrives, and switch back to About tab when changing parts
+  // Reset zoom & exit quiz when switching to a different diagram layer
   useEffect(() => {
     setZoom(1);
+    setQuizMode(false);
+    setQuizSolved([]);
+    setQuizFeedback(null);
+    setWrongFlashIdx(null);
   }, [diagram.path.join(" > ")]);
 
   useEffect(() => {
@@ -484,7 +524,7 @@ export default function ExplorerView({
         return;
       }
       const tag = document.activeElement?.tagName?.toLowerCase();
-      if (tag === "input" || tag === "textarea" || diagram.parts.length === 0) return;
+      if (tag === "input" || tag === "textarea" || diagram.parts.length === 0 || quizMode) return;
       if (e.key === "ArrowRight") {
         e.preventDefault();
         const next =
@@ -501,7 +541,182 @@ export default function ExplorerView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [diagram.parts.length, selectedPartIndex, onSelectPart]);
+  }, [diagram.parts.length, selectedPartIndex, onSelectPart, quizMode]);
+
+  const startQuiz = () => {
+    if (diagram.parts.length === 0) return;
+    onSelectPart(null);
+    setWhatIfResult(null);
+    setQuizOrder(shuffleIndices(diagram.parts.length));
+    setQuizStep(0);
+    setQuizSolved([]);
+    setQuizFirstTryCount(0);
+    setQuizMissedCurrent(false);
+    setQuizShowClue(false);
+    setQuizFeedback(null);
+    setWrongFlashIdx(null);
+    setQuizMode(true);
+  };
+
+  const exitQuiz = () => {
+    setQuizMode(false);
+    setQuizSolved([]);
+    setQuizFeedback(null);
+    setWrongFlashIdx(null);
+    onSelectPart(null);
+  };
+
+  const quizFinished = quizMode && quizOrder.length > 0 && quizStep >= quizOrder.length;
+  const currentQuizTargetIdx =
+    quizMode && !quizFinished && quizOrder[quizStep] !== undefined ? quizOrder[quizStep] : null;
+  const currentQuizPart =
+    currentQuizTargetIdx !== null ? diagram.parts[currentQuizTargetIdx] : null;
+
+  const handleQuizGuess = (guessedIdx) => {
+    if (!quizMode || quizFinished || currentQuizTargetIdx === null) return;
+    if (quizSolved.includes(guessedIdx)) return;
+
+    if (guessedIdx === currentQuizTargetIdx) {
+      if (!quizMissedCurrent) {
+        setQuizFirstTryCount((c) => c + 1);
+      }
+      const nextSolved = [...quizSolved, guessedIdx];
+      setQuizSolved(nextSolved);
+      setWrongFlashIdx(null);
+      onSelectPart(guessedIdx);
+      const isLast = quizStep + 1 >= quizOrder.length;
+      setQuizFeedback({
+        type: "correct",
+        message: isLast
+          ? `Spot on! You found ${diagram.parts[guessedIdx].label}.`
+          : `Correct! That's ${diagram.parts[guessedIdx].label}.`,
+      });
+      setTimeout(() => {
+        setQuizStep((s) => s + 1);
+        setQuizMissedCurrent(false);
+        setQuizShowClue(false);
+        setQuizFeedback(null);
+        if (isLast) {
+          onSelectPart(null);
+        } else {
+          onSelectPart(null);
+        }
+      }, 750);
+    } else {
+      setQuizMissedCurrent(true);
+      setWrongFlashIdx(guessedIdx);
+      if (wrongTimerRef.current) clearTimeout(wrongTimerRef.current);
+      wrongTimerRef.current = setTimeout(() => setWrongFlashIdx(null), 650);
+      setQuizFeedback({
+        type: "wrong",
+        message: `Not quite — that's Pin #${guessedIdx + 1}. Try clicking another spot!`,
+      });
+    }
+  };
+
+  const handleRevealQuizAnswer = () => {
+    if (!quizMode || quizFinished || currentQuizTargetIdx === null) return;
+    setQuizMissedCurrent(true);
+    setQuizSolved((prev) =>
+      prev.includes(currentQuizTargetIdx) ? prev : [...prev, currentQuizTargetIdx]
+    );
+    onSelectPart(currentQuizTargetIdx);
+    setQuizFeedback({
+      type: "revealed",
+      message: `Highlighted ${diagram.parts[currentQuizTargetIdx].label} on the diagram.`,
+    });
+  };
+
+  const handleNextAfterReveal = () => {
+    setQuizStep((s) => s + 1);
+    setQuizMissedCurrent(false);
+    setQuizShowClue(false);
+    setQuizFeedback(null);
+    onSelectPart(null);
+  };
+
+  // Mask unsolved SVG labels & native tooltips while Blind-Label Quiz Mode is active
+  useEffect(() => {
+    const root = svgHostRef.current;
+    if (!root) return;
+    const svgEl = root.querySelector("svg");
+    if (!svgEl) return;
+
+    const refitNativePill = (groupEl, textEl) => {
+      if (!groupEl.classList.contains("diagram-native-group")) return;
+      const rect = groupEl.querySelector("rect.diagram-label-pill");
+      if (!rect) return;
+      try {
+        const box = textEl.getBBox();
+        if (box.width <= 0 || box.height <= 0) return;
+        const padX = Math.max(6, box.height * 0.45);
+        const padY = Math.max(3, box.height * 0.22);
+        rect.setAttribute("x", String(box.x - padX));
+        rect.setAttribute("y", String(box.y - padY));
+        rect.setAttribute("width", String(box.width + padX * 2));
+        rect.setAttribute("height", String(box.height + padY * 2));
+      } catch {
+        // Ignore detached SVG nodes
+      }
+    };
+
+    // Hide/restore SVG <title> tooltips so hover doesn't spoil masked answers
+    svgEl.querySelectorAll("title").forEach((titleEl) => {
+      if (quizMode) {
+        if (titleEl.dataset.origTitle === undefined) {
+          titleEl.dataset.origTitle = titleEl.textContent || "";
+        }
+        titleEl.textContent = "";
+      } else if (titleEl.dataset.origTitle !== undefined) {
+        titleEl.textContent = titleEl.dataset.origTitle;
+      }
+    });
+
+    const solvedSet = new Set(quizSolved);
+    svgEl.querySelectorAll(".diagram-injected-label[data-part]").forEach((groupEl) => {
+      const idx = Number(groupEl.getAttribute("data-part"));
+      const textEl = groupEl.querySelector("text");
+      if (!textEl || Number.isNaN(idx)) return;
+
+      if (textEl.dataset.origHtml === undefined) {
+        textEl.dataset.origHtml = textEl.innerHTML;
+      }
+
+      groupEl.removeAttribute("data-quiz-masked");
+      groupEl.removeAttribute("data-quiz-solved");
+      groupEl.removeAttribute("data-quiz-wrong");
+
+      if (!quizMode) {
+        if (textEl.innerHTML !== textEl.dataset.origHtml) {
+          textEl.innerHTML = textEl.dataset.origHtml;
+          refitNativePill(groupEl, textEl);
+        }
+        return;
+      }
+
+      if (solvedSet.has(idx)) {
+        textEl.innerHTML = textEl.dataset.origHtml;
+        refitNativePill(groupEl, textEl);
+        groupEl.setAttribute("data-quiz-solved", "true");
+      } else {
+        textEl.textContent = `? #${idx + 1}`;
+        refitNativePill(groupEl, textEl);
+        groupEl.setAttribute("data-quiz-masked", "true");
+        if (wrongFlashIdx === idx) {
+          groupEl.setAttribute("data-quiz-wrong", "true");
+        }
+      }
+    });
+
+    svgEl.querySelectorAll("[data-part-shape]").forEach((shapeEl) => {
+      const idx = Number(shapeEl.getAttribute("data-part-shape"));
+      if (quizMode && wrongFlashIdx === idx) {
+        shapeEl.setAttribute("data-quiz-wrong-shape", "true");
+      } else {
+        shapeEl.removeAttribute("data-quiz-wrong-shape");
+      }
+    });
+  }, [diagram.svg, quizMode, quizSolved, wrongFlashIdx]);
 
   const resolveClickedPartIndex = (e) => {
     // 1. Direct click on a label pill or leader line
@@ -549,15 +764,19 @@ export default function ExplorerView({
     }
   };
 
-  // Click on any label OR visual part of the diagram selects & highlights that part
+  // Click on any label OR visual part of the diagram selects & highlights (or answers Quiz Mode)
   const handleSvgClick = (e) => {
     const idx = resolveClickedPartIndex(e);
-    if (idx !== null) {
-      onSelectPart(idx);
+    if (idx === null) return;
+    if (quizMode && !quizFinished) {
+      handleQuizGuess(idx);
+      return;
     }
+    onSelectPart(idx);
   };
 
   const handleSvgDoubleClick = (e) => {
+    if (quizMode) return;
     const idx = resolveClickedPartIndex(e);
     if (idx === null) return;
     const part = diagram.parts[idx];
@@ -573,7 +792,11 @@ export default function ExplorerView({
     e.preventDefault();
     const idx = Number(el.dataset.part);
     if (!Number.isNaN(idx) && diagram.parts[idx]) {
-      onSelectPart(idx);
+      if (quizMode && !quizFinished) {
+        handleQuizGuess(idx);
+      } else {
+        onSelectPart(idx);
+      }
     }
   };
 
@@ -875,15 +1098,35 @@ export default function ExplorerView({
                 <rect width="100%" height="100%" fill="url(#dot-grid)" />
               </svg>
 
-              {/* Top Canvas Status Pill */}
+              {/* Top Canvas Status Pill + Quiz Mode Toggle */}
               <div className="relative z-10 flex flex-wrap items-center justify-between gap-space-sm">
                 <div className="inline-flex items-center gap-space-xs bg-surface-container/90 backdrop-blur-md px-space-md py-space-xs rounded-full shadow-sm text-on-surface font-label-sm text-label-sm">
-                  <span className="text-base leading-none">💡</span>
-                  <span>Click any label to inspect details, or double-click to dive deeper</span>
+                  <span className="text-base leading-none">{quizMode ? "🎯" : "💡"}</span>
+                  <span>
+                    {quizMode
+                      ? "Blind-Label Quiz: click the matching [ ? ] pin or part on the diagram"
+                      : "Click any part or label to inspect details, or double-click to dive deeper"}
+                  </span>
                 </div>
-                <div className="inline-flex items-center gap-1.5 px-space-md py-1 rounded-full bg-surface-container-low text-primary font-label-sm text-label-sm shadow-sm">
-                  <span className="material-symbols-outlined text-[14px]">layers</span>
-                  <span>Depth {diagram.path.length}</span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={quizMode ? exitQuiz : startQuiz}
+                    className={`inline-flex items-center gap-1.5 px-space-md py-1 rounded-full font-label-sm text-label-sm shadow-sm transition-all ${
+                      quizMode
+                        ? "bg-primary-container text-on-primary ring-2 ring-primary-fixed"
+                        : "bg-surface-container-lowest hover:bg-primary-fixed text-primary border border-primary-container/25"
+                    }`}
+                  >
+                    <span className="material-symbols-outlined text-[14px]">
+                      {quizMode ? "close" : "quiz"}
+                    </span>
+                    <span>{quizMode ? "Exit Quiz" : "Quiz Mode"}</span>
+                  </button>
+                  <div className="inline-flex items-center gap-1.5 px-space-md py-1 rounded-full bg-surface-container-low text-primary font-label-sm text-label-sm shadow-sm">
+                    <span className="material-symbols-outlined text-[14px]">layers</span>
+                    <span>Depth {diagram.path.length}</span>
+                  </div>
                 </div>
               </div>
 
@@ -952,12 +1195,177 @@ export default function ExplorerView({
             </div>
           </section>
 
-          {/* Right 4 Columns: Inspector Panel (Part Slider + About / Sources + Dive deeper) */}
+          {/* Right 4 Columns: Inspector Panel (Quiz Mode OR Part Slider + About / Sources + Dive deeper) */}
           <aside
             aria-label="Component Details Inspector"
             className="lg:col-span-4 flex flex-col gap-space-md"
           >
             <div className="w-full bg-surface-container-lowest rounded-2xl shadow-md border border-outline-variant/25 p-space-lg flex flex-col gap-space-lg">
+              {quizMode ? (
+                quizFinished ? (
+                  /* Quiz Completion Summary */
+                  <div className="flex flex-col items-center text-center gap-space-md py-space-md">
+                    <div className="w-16 h-16 rounded-full bg-tertiary-fixed/60 text-tertiary flex items-center justify-center shadow-sm">
+                      <span className="material-symbols-outlined text-[34px]">emoji_events</span>
+                    </div>
+                    <div>
+                      <span className="font-label-sm text-label-sm uppercase tracking-wider text-tertiary font-semibold">
+                        Quiz Complete
+                      </span>
+                      <h2 className="font-headline-md text-headline-md text-on-surface font-bold mt-0.5">
+                        {quizFirstTryCount} / {quizOrder.length} First-Try!
+                      </h2>
+                      <p className="font-body-md text-body-md text-on-surface-variant mt-1">
+                        {quizFirstTryCount === quizOrder.length
+                          ? `Perfect score on ${diagram.title}! Every label is now unlocked on the diagram.`
+                          : `You identified all ${quizOrder.length} parts of ${diagram.title} (${Math.round(
+                              (quizFirstTryCount / Math.max(1, quizOrder.length)) * 100
+                            )}% first-try accuracy).`}
+                      </p>
+                    </div>
+
+                    <div className="w-full flex flex-col gap-space-xs pt-space-xs">
+                      <button
+                        type="button"
+                        onClick={startQuiz}
+                        className="w-full h-11 rounded-xl bg-primary-container hover:bg-primary text-on-primary font-label-md text-label-md font-semibold flex items-center justify-center gap-2 shadow-sm transition-all"
+                      >
+                        <span className="material-symbols-outlined text-[18px]">replay</span>
+                        <span>Shuffle &amp; Play Again</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={exitQuiz}
+                        className="w-full h-10 rounded-xl bg-surface-container-low hover:bg-surface-container text-on-surface font-label-md text-label-md transition-colors"
+                      >
+                        Back to Inspector
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  /* Active Blind-Label Quiz Prompt */
+                  <div className="flex flex-col gap-space-md">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-label-sm text-label-sm uppercase tracking-wider text-primary font-semibold">
+                        Question {quizStep + 1} of {quizOrder.length}
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-full bg-surface-container-high text-on-surface-variant font-label-sm text-label-sm">
+                        Score: {quizFirstTryCount} / {quizStep}
+                      </span>
+                    </div>
+
+                    {/* Progress bar */}
+                    <div className="w-full h-1.5 bg-surface-container rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-primary-container rounded-full transition-all duration-300"
+                        style={{
+                          width: `${Math.round((quizSolved.length / Math.max(1, quizOrder.length)) * 100)}%`,
+                        }}
+                      />
+                    </div>
+
+                    <div className="rounded-2xl bg-surface-container-low p-space-md border border-primary-container/20 flex flex-col gap-1.5">
+                      <span className="font-label-sm text-label-sm uppercase tracking-wider text-outline">
+                        Locate this part on the diagram
+                      </span>
+                      <h2 className="font-headline-md text-headline-md text-primary font-bold tracking-tight">
+                        {currentQuizPart?.label}
+                      </h2>
+                      <p className="font-body-sm text-body-sm text-on-surface-variant">
+                        Click either its masked <strong>? #</strong> pill or the part directly on the SVG.
+                      </p>
+                    </div>
+
+                    {/* Optional redacted study clue */}
+                    {quizShowClue && currentQuizPart ? (
+                      <div className="rounded-xl bg-surface-container-high/45 p-space-md flex flex-col gap-1">
+                        <span className="font-label-sm text-label-sm uppercase tracking-wider text-primary font-semibold">
+                          Function Clue
+                        </span>
+                        {currentQuizPart.description ? (
+                          <p className="font-body-sm text-body-sm text-on-surface leading-relaxed">
+                            {redactLabelInText(currentQuizPart.description, currentQuizPart.label)}
+                          </p>
+                        ) : (
+                          <p className="font-body-sm text-body-sm text-outline animate-pulse">
+                            Loading clue for this structure…
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQuizShowClue(true);
+                          if (currentQuizPart?.lazy && !currentQuizPart.description) {
+                            onHydratePart?.(currentQuizPart.index);
+                          }
+                        }}
+                        className="self-start inline-flex items-center gap-1.5 text-primary hover:underline font-label-md text-label-md"
+                      >
+                        <span className="material-symbols-outlined text-[16px]">lightbulb</span>
+                        <span>Need a function clue?</span>
+                      </button>
+                    )}
+
+                    {/* Feedback banner */}
+                    {quizFeedback && (
+                      <div
+                        className={`rounded-xl px-space-md py-space-sm font-body-sm text-body-sm flex items-center gap-2 ${
+                          quizFeedback.type === "correct"
+                            ? "bg-tertiary-fixed/50 text-on-tertiary-fixed border border-tertiary/30"
+                            : quizFeedback.type === "wrong"
+                              ? "bg-error-container text-on-error-container"
+                              : "bg-surface-container text-on-surface"
+                        }`}
+                      >
+                        <span className="material-symbols-outlined text-[18px]">
+                          {quizFeedback.type === "correct"
+                            ? "check_circle"
+                            : quizFeedback.type === "wrong"
+                              ? "cancel"
+                              : "visibility"}
+                        </span>
+                        <span>{quizFeedback.message}</span>
+                      </div>
+                    )}
+
+                    {/* Reveal / Next actions */}
+                    <div className="flex items-center justify-between gap-space-sm pt-space-xs border-t border-outline-variant/25">
+                      {quizFeedback?.type === "revealed" ? (
+                        <button
+                          type="button"
+                          onClick={handleNextAfterReveal}
+                          className="w-full h-10 rounded-xl bg-primary-container hover:bg-primary text-on-primary font-label-md text-label-md font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                        >
+                          <span>
+                            {quizStep + 1 >= quizOrder.length ? "See Final Score" : "Next Part"}
+                          </span>
+                          <span className="material-symbols-outlined text-[16px]">arrow_forward</span>
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={handleRevealQuizAnswer}
+                            className="px-space-md py-2 rounded-lg bg-surface-container-low hover:bg-surface-container text-on-surface-variant font-label-sm text-label-sm transition-colors"
+                          >
+                            Reveal answer
+                          </button>
+                          <button
+                            type="button"
+                            onClick={exitQuiz}
+                            className="px-space-md py-2 rounded-lg text-outline hover:text-on-surface font-label-sm text-label-sm transition-colors"
+                          >
+                            Exit quiz
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )
+              ) : (
+                <>
               {/* Persistent Part Switcher Slider */}
               {totalParts > 0 && (
                 <div className="flex flex-col gap-2 bg-surface-container-low/80 rounded-xl px-space-md py-space-sm border border-outline-variant/25">
@@ -1093,9 +1501,20 @@ export default function ExplorerView({
                   {/* Tab Body */}
                   {activeTab === "about" ? (
                     <div className="flex flex-col gap-space-md">
-                      <p className="font-body-md text-body-md text-on-surface leading-relaxed">
-                        {selectedPart.description}
-                      </p>
+                      {selectedPart.description ? (
+                        <p className="font-body-md text-body-md text-on-surface leading-relaxed">
+                          {selectedPart.description}
+                        </p>
+                      ) : (
+                        <div className="rounded-xl bg-surface-container-low p-space-md flex items-center gap-space-sm">
+                          <span className="material-symbols-outlined text-[18px] text-primary animate-spin">
+                            progress_activity
+                          </span>
+                          <span className="font-body-sm text-body-sm text-on-surface-variant">
+                            Fetching grounded breakdown for <strong>{selectedPart.label}</strong>…
+                          </span>
+                        </div>
+                      )}
 
                       <div className="flex flex-col gap-space-xs bg-surface-container-low rounded-xl p-space-md">
                         <span className="font-label-sm text-label-sm uppercase text-outline font-semibold">
@@ -1357,7 +1776,7 @@ export default function ExplorerView({
                                 {part.label}
                               </div>
                               <div className="font-body-sm text-body-sm text-on-surface-variant line-clamp-1">
-                                {part.description}
+                                {part.description || "Click to load grounded breakdown"}
                               </div>
                             </div>
                             <span className="material-symbols-outlined text-[18px] text-outline flex-shrink-0">
@@ -1402,6 +1821,8 @@ export default function ExplorerView({
                       )}
                     </div>
                   )}
+                </>
+              )}
                 </>
               )}
             </div>
