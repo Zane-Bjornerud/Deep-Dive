@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<!-- Minimal test page for the API. Replace with the Stitch design later:
+     everything it needs is in the /diagram JSON response. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Explode the diagram (test page)</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: #f6f6f4; color: #222; }
+  form { display: flex; gap: 8px; margin-bottom: 12px; }
+  input { flex: 1; padding: 8px; font-size: 16px; }
+  button { padding: 8px 14px; font-size: 15px; cursor: pointer; }
+  #crumbs a { cursor: pointer; color: #2457c5; }
+  #layout { display: flex; gap: 16px; align-items: flex-start; margin-top: 12px; }
+  #diagram { flex: 2; background: #fff; border-radius: 8px; padding: 12px; min-height: 300px; }
+  #diagram svg { width: 100%; height: auto; }
+  [data-part] { cursor: pointer; }
+  [data-part]:hover { fill: #2457c5; }
+  #panel { flex: 1; background: #fff; border-radius: 8px; padding: 12px; }
+  .tabs button.active { font-weight: bold; border-bottom: 2px solid #2457c5; }
+  #chips button { margin: 4px 4px 0 0; }
+  .muted { color: #777; }
+</style>
+</head>
+<body>
+  <form id="start">
+    <input id="topic" placeholder="Type a topic, e.g. the human heart" required maxlength="120">
+    <button>Draw</button>
+  </form>
+  <div id="crumbs"></div>
+  <div id="layout">
+    <div id="diagram"><p class="muted">Your diagram appears here.</p></div>
+    <div id="panel">
+      <h2 id="title"></h2>
+      <p id="summary" class="muted"></p>
+      <div id="part" hidden>
+        <h3 id="part-label"></h3>
+        <div class="tabs"><button id="tab-about" class="active">About</button> <button id="tab-sources">Sources</button></div>
+        <div id="about"></div>
+        <ul id="sources" hidden></ul>
+        <p><button id="dive">Dive deeper</button></p>
+      </div>
+      <div id="chips"></div>
+    </div>
+  </div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let current = null;   // last /diagram response
+let selected = null;  // selected part
+
+async function load(topic, parent_path = []) {
+  $("diagram").innerHTML = '<p class="muted">Drawing… (new diagrams take 10-60 seconds)</p>';
+  $("part").hidden = true;
+  const res = await fetch("/diagram", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ topic, parent_path }),
+  });
+  const data = await res.json();
+  if (!res.ok) { $("diagram").textContent = "Error: " + (data.detail || res.status); return; }
+  current = data;
+  render();
+}
+
+function render() {
+  // Breadcrumbs: click one to go back up (instant, it's cached)
+  $("crumbs").innerHTML = "";
+  current.path.forEach((name, i) => {
+    const a = document.createElement("a");
+    a.textContent = name;
+    a.onclick = () => load(name, current.path.slice(0, i));
+    $("crumbs").append(a, i < current.path.length - 1 ? " › " : "");
+  });
+  $("diagram").innerHTML = current.svg;  // server already sanitised it
+  $("title").textContent = current.title;
+  $("summary").textContent = current.summary;
+  // Parts not found inside the picture still get a button
+  $("chips").innerHTML = "";
+  current.parts.forEach((p) => {
+    const b = document.createElement("button");
+    b.textContent = p.label + (p.in_svg ? "" : " *");
+    b.onclick = () => select(p.index);
+    $("chips").append(b);
+  });
+}
+
+// One click handler for every label in the SVG
+$("diagram").addEventListener("click", (e) => {
+  const el = e.target.closest("[data-part]");
+  if (el) select(Number(el.dataset.part));
+});
+
+function select(index) {
+  selected = current.parts[index];
+  $("part").hidden = false;
+  $("part-label").textContent = selected.label;
+  $("about").textContent = selected.description;
+  $("sources").innerHTML = "";
+  selected.sources.forEach((s) => {
+    if (!/^https?:\/\//.test(s.url)) return;  // only real web links
+    const li = document.createElement("li");
+    const a = document.createElement("a");
+    a.href = s.url; a.target = "_blank"; a.rel = "noopener noreferrer";
+    a.textContent = s.title || s.url;
+    li.append(a);
+    $("sources").append(li);
+  });
+  $("tab-sources").textContent = `Sources (${selected.sources.length})`;
+  showTab("about");
+}
+
+function showTab(name) {
+  $("about").hidden = name !== "about";
+  $("sources").hidden = name !== "sources";
+  $("tab-about").classList.toggle("active", name === "about");
+  $("tab-sources").classList.toggle("active", name === "sources");
+}
+$("tab-about").onclick = () => showTab("about");
+$("tab-sources").onclick = () => showTab("sources");
+$("dive").onclick = () => load(selected.dive_deeper.topic, selected.dive_deeper.parent_path);
+$("start").onsubmit = (e) => { e.preventDefault(); load($("topic").value.trim()); };
+</script>
+</body>
+</html>
