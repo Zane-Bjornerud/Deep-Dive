@@ -890,9 +890,6 @@ export default function ExplorerView({
     Boolean(selectedPart) && partValidSources.length === 0 && topicValidSources.length > 0;
 
   const totalParts = diagram.parts.length;
-  const sliderIndex = selectedPartIndex !== null ? selectedPartIndex : 0;
-  const sliderPct =
-    totalParts > 1 ? Math.round((sliderIndex / (totalParts - 1)) * 100) : 100;
 
   const stepPart = (delta) => {
     if (totalParts === 0) return;
@@ -1366,76 +1363,39 @@ export default function ExplorerView({
                 )
               ) : (
                 <>
-              {/* Persistent Part Switcher Slider */}
+              {/* Left / Right Part Arrow Switcher */}
               {totalParts > 0 && (
-                <div className="flex flex-col gap-2 bg-surface-container-low/80 rounded-xl px-space-md py-space-sm border border-outline-variant/25">
-                  <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center justify-between gap-space-sm bg-surface-container-low/80 rounded-xl px-space-sm py-space-xs border border-outline-variant/25">
+                  <button
+                    type="button"
+                    aria-label="Previous part"
+                    title="Previous part (←)"
+                    onClick={() => stepPart(-1)}
+                    className="w-8 h-8 rounded-lg bg-surface-container-lowest hover:bg-primary-container text-on-surface hover:text-on-primary shadow-sm flex items-center justify-center transition-colors flex-shrink-0"
+                  >
+                    <span className="material-symbols-outlined text-[18px]">chevron_left</span>
+                  </button>
+
+                  <div className="flex flex-col items-center min-w-0 flex-1 px-1 text-center">
                     <span className="font-label-sm text-label-sm uppercase tracking-wider text-primary font-semibold">
                       {selectedPart
                         ? `Part ${selectedPart.index + 1} of ${totalParts}`
                         : `Browse ${totalParts} Parts`}
                     </span>
-                    <span className="font-body-sm text-body-sm text-on-surface-variant truncate">
-                      {selectedPart ? selectedPart.label : "Drag or use ‹ ›"}
+                    <span className="font-body-sm text-body-sm text-on-surface-variant truncate w-full">
+                      {selectedPart ? selectedPart.label : "Use ‹ › or arrow keys"}
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      aria-label="Previous part"
-                      title="Previous part (←)"
-                      onClick={() => stepPart(-1)}
-                      className="w-7 h-7 rounded-lg bg-surface-container-lowest hover:bg-primary-container text-on-surface hover:text-on-primary shadow-sm flex items-center justify-center transition-colors flex-shrink-0"
-                    >
-                      <span className="material-symbols-outlined text-[16px]">chevron_left</span>
-                    </button>
-
-                    <input
-                      type="range"
-                      aria-label="Switch diagram part"
-                      min={0}
-                      max={Math.max(0, totalParts - 1)}
-                      step={1}
-                      value={sliderIndex}
-                      onChange={(e) => onSelectPart(Number(e.target.value))}
-                      style={{
-                        background: `linear-gradient(to right, #4338ca 0%, #4338ca ${sliderPct}%, #d3e4fe ${sliderPct}%, #d3e4fe 100%)`,
-                      }}
-                      className="part-range-slider flex-1 h-2 rounded-full appearance-none cursor-pointer focus:outline-none"
-                    />
-
-                    <button
-                      type="button"
-                      aria-label="Next part"
-                      title="Next part (→)"
-                      onClick={() => stepPart(1)}
-                      className="w-7 h-7 rounded-lg bg-surface-container-lowest hover:bg-primary-container text-on-surface hover:text-on-primary shadow-sm flex items-center justify-center transition-colors flex-shrink-0"
-                    >
-                      <span className="material-symbols-outlined text-[16px]">chevron_right</span>
-                    </button>
-                  </div>
-
-                  {/* Clickable step dots for instant jump */}
-                  <div className="flex items-center justify-between px-8 pt-0.5">
-                    {diagram.parts.map((p) => {
-                      const activeDot = selectedPartIndex === p.index;
-                      return (
-                        <button
-                          key={p.index}
-                          type="button"
-                          title={`${p.index + 1}. ${p.label}`}
-                          aria-label={`Select ${p.label}`}
-                          onClick={() => onSelectPart(p.index)}
-                          className={`rounded-full transition-all ${
-                            activeDot
-                              ? "w-2.5 h-2.5 bg-primary-container ring-2 ring-primary-fixed"
-                              : "w-1.5 h-1.5 bg-outline/45 hover:bg-primary"
-                          }`}
-                        />
-                      );
-                    })}
-                  </div>
+                  <button
+                    type="button"
+                    aria-label="Next part"
+                    title="Next part (→)"
+                    onClick={() => stepPart(1)}
+                    className="w-8 h-8 rounded-lg bg-surface-container-lowest hover:bg-primary-container text-on-surface hover:text-on-primary shadow-sm flex items-center justify-center transition-colors flex-shrink-0"
+                  >
+                    <span className="material-symbols-outlined text-[18px]">chevron_right</span>
+                  </button>
                 </div>
               )}
 

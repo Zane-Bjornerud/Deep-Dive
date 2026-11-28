@@ -211,33 +211,3 @@
   fill: #89f5e7;
 }
 
-/* Custom range slider thumb for scrubbing between diagram parts */
-.part-range-slider::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 18px;
-  height: 18px;
-  border-radius: 9999px;
-  background: #4338ca;
-  border: 2.5px solid #ffffff;
-  box-shadow: 0 2px 6px rgba(42, 20, 180, 0.35);
-  cursor: pointer;
-  transition: transform 120ms ease, background 120ms ease;
-}
-
-.part-range-slider::-webkit-slider-thumb:hover {
-  background: #2a14b4;
-  transform: scale(1.12);
-}
-
-.part-range-slider::-moz-range-thumb {
-  width: 18px;
-  height: 18px;
-  border-radius: 9999px;
-  background: #4338ca;
-  border: 2.5px solid #ffffff;
-  box-shadow: 0 2px 6px rgba(42, 20, 180, 0.35);
-  cursor: pointer;
-  transition: transform 120ms ease, background 120ms ease;
-}
-
