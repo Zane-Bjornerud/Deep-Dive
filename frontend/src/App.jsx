@@ -1,20 +1,11 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { cacheKeyFor, fetchDiagram } from "./api";
 import ExplorerView from "./components/ExplorerView";
 import Header from "./components/Header";
 import HomeView from "./components/HomeView";
 import LoadingView from "./components/LoadingView";
-
-const SAVED_STORAGE_KEY = "diagram_explorer_saved_v1";
-
-function readSavedDeck() {
-  try {
-    const raw = localStorage.getItem(SAVED_STORAGE_KEY);
-    return Array.isArray(JSON.parse(raw)) ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
-}
+import SaveDeckModal from "./components/SaveDeckModal";
+import { deleteDeckEntry, loadSavedDecks, saveDeckEntry } from "./deckStore";
 
 export default function App() {
   const [openLayers, setOpenLayers] = useState([]); // [{ key, diagram }]
@@ -22,11 +13,22 @@ export default function App() {
   const [selectedByLayer, setSelectedByLayer] = useState({});
   const [loadingTarget, setLoadingTarget] = useState(null); // { topic, parentPath }
   const [error, setError] = useState("");
-  const [savedDiagrams, setSavedDiagrams] = useState(readSavedDeck);
+  const [savedDiagrams, setSavedDiagrams] = useState([]);
+  const [saveModalOpen, setSaveModalOpen] = useState(false);
 
   // Client-side path cache mirrors backend LRU so breadcrumb & tab switches are 0ms
   const cacheRef = useRef(new Map());
   const requestIdRef = useRef(0);
+
+  useEffect(() => {
+    let mounted = true;
+    loadSavedDecks().then((items) => {
+      if (mounted) setSavedDiagrams(items);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   const activeEntry = openLayers.find((entry) => entry.key === activeLayerKey) || null;
   const currentDiagram = activeEntry ? activeEntry.diagram : null;
@@ -44,15 +46,6 @@ export default function App() {
       return [...prev, { key: canonicalKey, diagram: data }];
     });
     setActiveLayerKey(canonicalKey);
-  };
-
-  const persistSaved = (next) => {
-    setSavedDiagrams(next);
-    try {
-      localStorage.setItem(SAVED_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // Ignore private-mode storage quota errors
-    }
   };
 
   const handleExplore = async (topic, parentPath = []) => {
@@ -101,7 +94,6 @@ export default function App() {
       if (idx === -1) return prev;
       const next = prev.filter((entry) => entry.key !== keyToClose);
       if (activeLayerKey === keyToClose) {
-        // Jump to parent layer if open, otherwise adjacent remaining tab, else Home
         const closing = prev[idx].diagram;
         const parentPath = closing.path.slice(0, -1);
         const parentKey =
@@ -134,31 +126,71 @@ export default function App() {
     setError("");
   };
 
+  // True when the active layer is already part of at least one saved deck bundle
   const currentKey = activeLayerKey || "";
   const isCurrentSaved = Boolean(
-    currentKey && savedDiagrams.some((entry) => entry.key === currentKey)
+    currentKey &&
+      savedDiagrams.some((deck) =>
+        Array.isArray(deck.layers)
+          ? deck.layers.some((l) => l.key === currentKey)
+          : deck.key === currentKey
+      )
   );
 
-  const handleToggleSave = () => {
-    if (!currentDiagram) return;
-    if (isCurrentSaved) {
-      persistSaved(savedDiagrams.filter((entry) => entry.key !== currentKey));
-    } else {
-      persistSaved([
-        {
-          key: currentKey,
-          topic: currentDiagram.topic,
-          parentPath: currentDiagram.path.slice(0, -1),
-          path: currentDiagram.path,
-          title: currentDiagram.title,
-        },
-        ...savedDiagrams,
-      ]);
+  const handleConfirmSaveDeck = async ({ title, layers, activeLayerKey: targetKey }) => {
+    const signature = layers.map((l) => l.key).join("||");
+    const existing = savedDiagrams.find(
+      (d) => Array.isArray(d.layers) && d.layers.map((l) => l.key).join("||") === signature
+    );
+    const id = existing ? existing.id : `deck_${Date.now()}`;
+    const lastDiagram = layers[layers.length - 1].diagram;
+    const entry = {
+      id,
+      key: id,
+      title,
+      savedAt: Date.now(),
+      activeLayerKey: targetKey,
+      path: lastDiagram.path,
+      topic: lastDiagram.topic,
+      parentPath: lastDiagram.path.slice(0, -1),
+      layers: layers.map((l) => ({ key: l.key, diagram: l.diagram })),
+    };
+
+    await saveDeckEntry(entry);
+    setSavedDiagrams((prev) => [entry, ...prev.filter((d) => (d.id || d.key) !== id)]);
+    setSaveModalOpen(false);
+  };
+
+  const handleSelectSaved = (entry) => {
+    // Multi-layer saved bundle: restore all saved layers & SVGs into openLayers in 0ms
+    if (Array.isArray(entry.layers) && entry.layers.length > 0) {
+      requestIdRef.current += 1;
+      setLoadingTarget(null);
+      setError("");
+      entry.layers.forEach((l) => {
+        if (l?.diagram) {
+          cacheRef.current.set(l.key, l.diagram);
+          const canonical = cacheKeyFor(l.diagram.topic, l.diagram.path.slice(0, -1));
+          cacheRef.current.set(canonical, l.diagram);
+        }
+      });
+      setOpenLayers(entry.layers);
+      setSelectedByLayer({});
+      const focusKey = entry.layers.some((l) => l.key === entry.activeLayerKey)
+        ? entry.activeLayerKey
+        : entry.layers[entry.layers.length - 1].key;
+      setActiveLayerKey(focusKey);
+      return;
+    }
+    // Legacy v1 single-topic bookmark fallback
+    if (entry.topic) {
+      handleExplore(entry.topic, entry.parentPath || []);
     }
   };
 
-  const handleRemoveSaved = (key) => {
-    persistSaved(savedDiagrams.filter((entry) => entry.key !== key));
+  const handleRemoveSaved = async (idOrKey) => {
+    await deleteDeckEntry(idOrKey);
+    setSavedDiagrams((prev) => prev.filter((d) => (d.id || d.key) !== idOrKey));
   };
 
   return (
@@ -173,7 +205,7 @@ export default function App() {
           }
         }}
         savedDiagrams={savedDiagrams}
-        onSelectSaved={(entry) => handleExplore(entry.topic, entry.parentPath)}
+        onSelectSaved={handleSelectSaved}
         onRemoveSaved={handleRemoveSaved}
         onExploreTopic={handleExplore}
       />
@@ -193,7 +225,7 @@ export default function App() {
             onExplore={handleExplore}
             onGoHome={handleGoHome}
             isSaved={isCurrentSaved}
-            onToggleSave={handleToggleSave}
+            onToggleSave={() => setSaveModalOpen(true)}
             error={error}
             onClearError={() => setError("")}
           />
@@ -205,6 +237,14 @@ export default function App() {
           />
         )}
       </main>
+
+      <SaveDeckModal
+        isOpen={saveModalOpen}
+        openLayers={openLayers}
+        activeLayerKey={activeLayerKey}
+        onClose={() => setSaveModalOpen(false)}
+        onConfirmSave={handleConfirmSaveDeck}
+      />
 
       <footer className="w-full bg-surface-container-lowest border-t border-outline-variant/30 py-space-lg">
         <div className="max-w-7xl mx-auto px-margin-sm sm:px-margin flex flex-col md:flex-row items-center justify-between gap-space-md text-on-surface-variant">

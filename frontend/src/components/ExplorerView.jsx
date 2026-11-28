@@ -19,7 +19,6 @@ export default function ExplorerView({
   const [activeTab, setActiveTab] = useState("about");
   const [zoom, setZoom] = useState(1);
   const [searchQuery, setSearchQuery] = useState("");
-  const [copied, setCopied] = useState(false);
   const [whatIfResult, setWhatIfResult] = useState(null);
   const [whatIfLoading, setWhatIfLoading] = useState(false);
   const [whatIfError, setWhatIfError] = useState("");
@@ -657,18 +656,6 @@ export default function ExplorerView({
     });
   }, [whatIfResult, diagram.parts, selectedPartIndex]);
 
-  const handleCopySummary = async () => {
-    try {
-      await navigator.clipboard.writeText(
-        `${diagram.title} (${diagram.path.join(" > ")}): ${diagram.summary}`
-      );
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    } catch {
-      setCopied(false);
-    }
-  };
-
   const partValidSources = (selectedPart?.sources || []).filter((s) => isSafeHttpUrl(s.url));
   const topicValidSources = (diagram.sources || []).filter((s) => isSafeHttpUrl(s.url));
   const displayedSources = selectedPart
@@ -679,7 +666,6 @@ export default function ExplorerView({
   const usingFallbackTopicSources =
     Boolean(selectedPart) && partValidSources.length === 0 && topicValidSources.length > 0;
 
-  const extraParts = diagram.parts.filter((p) => !p.in_svg);
   const totalParts = diagram.parts.length;
   const sliderIndex = selectedPartIndex !== null ? selectedPartIndex : 0;
   const sliderPct =
@@ -739,8 +725,8 @@ export default function ExplorerView({
             })}
           </nav>
 
-          <form onSubmit={handleSubSearch} className="flex items-center gap-space-sm w-full md:w-auto">
-            <div className="relative w-full md:w-72">
+          <div className="flex items-center gap-space-sm w-full md:w-auto">
+            <form onSubmit={handleSubSearch} className="relative flex-1 md:w-64">
               <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-outline text-[18px]">
                 search
               </span>
@@ -763,8 +749,19 @@ export default function ExplorerView({
               >
                 Go
               </button>
-            </div>
-          </form>
+            </form>
+            <button
+              type="button"
+              onClick={onToggleSave}
+              title="Save layers to Study Deck"
+              className="h-10 px-space-md rounded-lg bg-surface-container-low hover:bg-surface-container text-on-surface flex items-center gap-1.5 font-label-md text-label-md transition-colors shadow-sm flex-shrink-0"
+            >
+              <span className="material-symbols-outlined text-[18px] text-primary">
+                {isSaved ? "bookmark_added" : "bookmark_add"}
+              </span>
+              <span className="hidden sm:inline">{isSaved ? "Save Layers…" : "Save to Deck"}</span>
+            </button>
+          </div>
         </div>
 
         {/* Persistent Layer Tabs: keep every explored depth accessible with an × close button */}
@@ -951,86 +948,6 @@ export default function ExplorerView({
                     <span className="material-symbols-outlined text-[18px]">fullscreen</span>
                   </button>
                 </div>
-              </div>
-            </div>
-
-            {/* Interactive Part Chips (ensures in_svg: false parts are always clickable beside the SVG) */}
-            <div className="w-full bg-surface-container-lowest rounded-xl p-space-md shadow-sm border border-outline-variant/25 flex flex-col gap-space-sm">
-              <div className="flex items-center justify-between gap-space-sm flex-wrap">
-                <span className="font-label-sm text-label-sm uppercase tracking-wider text-outline font-semibold">
-                  Explorable Parts ({diagram.parts.length})
-                </span>
-                {extraParts.length > 0 && (
-                  <span className="font-body-sm text-body-sm text-outline">
-                    * {extraParts.length} additional part{extraParts.length > 1 ? "s" : ""} not labelled inside the SVG
-                  </span>
-                )}
-              </div>
-              <div className="flex flex-wrap gap-space-xs">
-                {diagram.parts.map((part) => {
-                  const active = selectedPartIndex === part.index;
-                  return (
-                    <button
-                      key={part.index}
-                      type="button"
-                      onClick={() => onSelectPart(part.index)}
-                      className={`px-space-md py-1.5 rounded-full font-label-md text-label-md flex items-center gap-1.5 transition-all ${
-                        active
-                          ? "bg-primary-container text-on-primary shadow-sm ring-2 ring-primary-fixed"
-                          : part.in_svg
-                            ? "bg-surface-container-low hover:bg-surface-container-high text-on-surface"
-                            : "bg-surface-container/60 hover:bg-surface-container-high text-on-surface-variant border border-dashed border-outline-variant"
-                      }`}
-                    >
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full ${
-                          active
-                            ? "bg-tertiary-fixed"
-                            : part.in_svg
-                              ? "bg-primary-container"
-                              : "bg-outline"
-                        }`}
-                      />
-                      <span>
-                        {part.label}
-                        {!part.in_svg ? " *" : ""}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Summary & Deck Actions Strip */}
-            <div className="w-full bg-surface-container-low rounded-xl p-space-md flex flex-wrap items-center justify-between gap-space-md text-on-surface-variant font-body-sm text-body-sm shadow-sm">
-              <div className="flex items-start sm:items-center gap-space-sm min-w-0 flex-1">
-                <span className="material-symbols-outlined text-primary text-[20px] flex-shrink-0">
-                  menu_book
-                </span>
-                <div className="min-w-0">
-                  <span className="font-semibold text-on-surface">{diagram.title}: </span>
-                  <span>{diagram.summary}</span>
-                </div>
-              </div>
-              <div className="flex items-center gap-space-md flex-shrink-0">
-                <button
-                  type="button"
-                  onClick={onToggleSave}
-                  className="hover:text-primary transition-colors flex items-center gap-1 font-label-md text-label-md text-on-surface"
-                >
-                  <span className="material-symbols-outlined text-[16px]">
-                    {isSaved ? "bookmark" : "bookmark_border"}
-                  </span>
-                  <span>{isSaved ? "Saved" : "Save to Deck"}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleCopySummary}
-                  className="hover:text-primary transition-colors flex items-center gap-1 font-label-md text-label-md text-on-surface"
-                >
-                  <span className="material-symbols-outlined text-[16px]">share</span>
-                  <span>{copied ? "Copied!" : "Share"}</span>
-                </button>
               </div>
             </div>
           </section>

@@ -133,36 +133,48 @@ export default function Header({
                   </p>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-space-sm">
-                    {savedDiagrams.map((entry) => (
-                      <div
-                        key={entry.key}
-                        className="p-space-md rounded-xl bg-surface-container-low flex items-center justify-between gap-space-sm"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setOpenDrawer(null);
-                            onSelectSaved(entry);
-                          }}
-                          className="text-left min-w-0 flex-1"
+                    {savedDiagrams.map((entry) => {
+                      const entryId = entry.id || entry.key;
+                      const layerCount = Array.isArray(entry.layers) ? entry.layers.length : 1;
+                      const layerNames = Array.isArray(entry.layers)
+                        ? entry.layers.map((l) => l.diagram?.topic || l.diagram?.title).filter(Boolean)
+                        : entry.path || [];
+                      return (
+                        <div
+                          key={entryId}
+                          className="p-space-md rounded-xl bg-surface-container-low hover:bg-surface-container transition-colors flex items-start justify-between gap-space-sm"
                         >
-                          <div className="font-title-md text-title-md text-on-surface truncate hover:text-primary">
-                            {entry.title || entry.topic}
-                          </div>
-                          <div className="font-body-sm text-body-sm text-outline truncate">
-                            {entry.path.join(" › ")}
-                          </div>
-                        </button>
-                        <button
-                          type="button"
-                          aria-label="Remove saved diagram"
-                          onClick={() => onRemoveSaved(entry.key)}
-                          className="text-outline hover:text-error p-1"
-                        >
-                          <span className="material-symbols-outlined text-[18px]">delete</span>
-                        </button>
-                      </div>
-                    ))}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOpenDrawer(null);
+                              onSelectSaved(entry);
+                            }}
+                            className="text-left min-w-0 flex-1 flex flex-col gap-1"
+                          >
+                            <div className="flex items-center gap-1.5">
+                              <span className="px-2 py-0.5 rounded-full bg-primary-fixed text-primary font-label-sm text-label-sm flex-shrink-0">
+                                {layerCount} {layerCount === 1 ? "layer" : "layers"}
+                              </span>
+                              <span className="font-title-md text-title-md text-on-surface truncate hover:text-primary">
+                                {entry.title || entry.topic}
+                              </span>
+                            </div>
+                            <div className="font-body-sm text-body-sm text-outline truncate">
+                              {layerNames.join(" › ")}
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Remove saved diagram"
+                            onClick={() => onRemoveSaved(entryId)}
+                            className="text-outline hover:text-error p-1 flex-shrink-0"
+                          >
+                            <span className="material-symbols-outlined text-[18px]">delete</span>
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
