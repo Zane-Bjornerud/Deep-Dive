@@ -35,7 +35,7 @@ export default function Header({
             <span className="material-symbols-outlined text-[20px]">account_tree</span>
           </span>
           <span className="font-headline-sm text-headline-sm text-primary tracking-tight">
-            Diagram Explorer
+            DeepDive
           </span>
         </button>
 
@@ -222,7 +222,7 @@ export default function Header({
             {openDrawer === "help" && (
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-space-md">
                 <div className="space-y-1">
-                  <div className="font-title-md text-title-md text-on-surface">How Diagram Explorer Works</div>
+                  <div className="font-title-md text-title-md text-on-surface">How DeepDive Works</div>
                   <p className="font-body-md text-body-md text-on-surface-variant">
                     <strong>1.</strong> Press <kbd className="px-1.5 py-0.5 rounded bg-surface-container font-code-inline text-code-inline">⌘K</kbd> and enter any real topic.{" "}
                     <strong>2.</strong> Click any label in the SVG (or part chip) to read its explanation and verified web citations.{" "}

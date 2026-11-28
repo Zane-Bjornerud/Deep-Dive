@@ -1,4 +1,4 @@
-# Diagram Explorer: back-end
+# DeepDive: back-end
 
 Type a topic, get a labelled diagram. Click any part, get that part's diagram. Repeat.
 

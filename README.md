@@ -1,4 +1,4 @@
-# Diagram Explorer
+# DeepDive
 
 > **Big Berlin Hack — F13 Track** · Interactive, infinitely zoomable textbook diagrams powered by **F13 Espresso**, **Google Gemini 4**, **Tavily**, **Gradium**, and **Aikido**.
 
@@ -6,7 +6,7 @@
 
 Static textbook diagrams stop one layer deep: you see a label like *Mitral valve* or *Combustion chamber*, open five browser tabs to understand what it actually does, and lose the big picture.
 
-**Diagram Explorer** lets students "explode" any diagram recursively:
+**DeepDive** lets students "explode" any diagram recursively:
 1. **Type any topic** (e.g., *human heart*, *plant cell*, *turbofan jet engine*) to generate a clean, labelled SVG diagram.
 2. **Click any label** on the diagram to open a side panel with a plain-language explanation and a **Sources** tab of clickable, real-web citations.
 3. **Click "Dive deeper"** on any part to generate a brand-new diagram of *just that component*—repeating as deep as curiosity goes, with instant cached **breadcrumbs** to jump back up.
@@ -37,9 +37,9 @@ POST /diagram { topic, parent_path }
 ## Monorepo Structure
 
 ```text
-diagram-explorer/
+deepdive/
 ├── backend/       # Python + FastAPI API, Gemini 4 planner/gate, Espresso client, Dockerfile
-├── frontend/      # React + Vite interactive diagram explorer UI
+├── frontend/      # React + Vite interactive DeepDive UI
 ├── .gitignore     # Keeps all .env files, .venv, and node_modules out of Git
 └── README.md
 ```

@@ -1400,7 +1400,7 @@ export default function ExplorerView({
     const clean = searchQuery.trim();
     if (!clean) return;
     setSearchQuery("");
-    onExplore(clean, []);
+    onExplore(clean, [], { reset: true });
   };
 
   const handleFullscreen = () => {
@@ -1539,7 +1539,7 @@ export default function ExplorerView({
                   ) : (
                     <button
                       type="button"
-                      onClick={() => onExplore(crumb, diagram.path.slice(0, idx))}
+                      onClick={() => onExplore(crumb, diagram.path.slice(0, idx), { keepSession: true })}
                       className="px-space-sm py-space-xs rounded-lg hover:bg-surface-container-low hover:text-primary transition-colors font-label-md text-label-md"
                     >
                       {crumb}

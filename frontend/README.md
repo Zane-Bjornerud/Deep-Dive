@@ -1,4 +1,4 @@
-# Diagram Explorer — Front-end
+# DeepDive — Front-end
 
 React + Vite + Tailwind CSS client built from the **Academic Focus** Stitch design system and wired to `POST /diagram`.
 

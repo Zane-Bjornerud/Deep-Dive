@@ -44,8 +44,14 @@ export default function App() {
       ? selectedByLayer[activeLayerKey]
       : null;
 
-  const activateDiagram = (data) => {
+  const activateDiagram = (data, { reset = false } = {}) => {
     const canonicalKey = cacheKeyFor(data.topic, data.path.slice(0, -1));
+    if (reset) {
+      setOpenLayers([{ key: canonicalKey, diagram: data }]);
+      setSelectedByLayer({});
+      setActiveLayerKey(canonicalKey);
+      return;
+    }
     setOpenLayers((prev) => {
       if (prev.some((entry) => entry.key === canonicalKey)) {
         return prev;
@@ -55,20 +61,30 @@ export default function App() {
     setActiveLayerKey(canonicalKey);
   };
 
-  const handleExplore = async (topic, parentPath = []) => {
+  const handleExplore = async (topic, parentPath = [], options = {}) => {
     const cleanTopic = (topic || "").trim();
     if (!cleanTopic) return;
     setError("");
+
+    // Reset the layer bar whenever starting a new root topic, launching from Start, or explicitly requested
+    // (preserving open layers only on "Dive deeper" or breadcrumb clicks within the active session).
+    const shouldReset =
+      !options.keepSession && (Boolean(options.reset) || activeLayerKey === null || parentPath.length === 0);
 
     const key = cacheKeyFor(cleanTopic, parentPath);
     if (cacheRef.current.has(key)) {
       const cached = cacheRef.current.get(key);
       setLoadingTarget(null);
-      activateDiagram(cached);
+      activateDiagram(cached, { reset: shouldReset });
       return;
     }
 
     const reqId = ++requestIdRef.current;
+    if (shouldReset) {
+      setOpenLayers([]);
+      setSelectedByLayer({});
+      setActiveLayerKey(null);
+    }
     setLoadingTarget({ topic: cleanTopic, parentPath });
 
     try {
@@ -77,7 +93,7 @@ export default function App() {
       cacheRef.current.set(key, data);
       cacheRef.current.set(canonicalKey, data);
       if (reqId !== requestIdRef.current) return;
-      activateDiagram(data);
+      activateDiagram(data, { reset: shouldReset });
     } catch (err) {
       if (reqId !== requestIdRef.current) return;
       setError(err instanceof Error ? err.message : "Failed to generate diagram.");
@@ -98,6 +114,9 @@ export default function App() {
       if (reqId !== requestIdRef.current) return;
 
       const cleanHint = (hint || "").trim();
+      setOpenLayers([]);
+      setSelectedByLayer({});
+      setActiveLayerKey(null);
       setLoadingTarget({
         topic: cleanHint || compressed.fileName || "Uploaded Photo",
         parentPath: [],
@@ -113,7 +132,7 @@ export default function App() {
       const canonicalKey = cacheKeyFor(data.topic, data.path.slice(0, -1));
       cacheRef.current.set(canonicalKey, data);
       if (reqId !== requestIdRef.current) return;
-      activateDiagram(data);
+      activateDiagram(data, { reset: true });
     } catch (err) {
       if (reqId !== requestIdRef.current) return;
       setError(err instanceof Error ? err.message : "Failed to turn photo into a diagram.");
@@ -341,7 +360,7 @@ export default function App() {
       <footer className="w-full bg-surface-container-lowest border-t border-outline-variant/30 py-space-lg">
         <div className="max-w-7xl mx-auto px-margin-sm sm:px-margin flex flex-col md:flex-row items-center justify-between gap-space-md text-on-surface-variant">
           <div className="flex items-center gap-space-xs font-body-sm text-body-sm">
-            <span className="font-title-md text-title-md text-primary">Diagram Explorer</span>
+            <span className="font-title-md text-title-md text-primary">DeepDive</span>
             <span>— Calm visual study environment · Big Berlin Hack (F13 Track)</span>
           </div>
           <div className="flex items-center gap-space-md font-body-sm text-body-sm text-outline">

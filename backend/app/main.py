@@ -26,7 +26,7 @@ from . import (
 
 logger = logging.getLogger("uvicorn.error")
 
-app = FastAPI(title="Diagram Explorer")
+app = FastAPI(title="DeepDive")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=config.ALLOWED_ORIGINS,
