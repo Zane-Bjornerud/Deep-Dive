@@ -16,29 +16,182 @@
   }
 }
 
-/* Make sanitized server SVGs responsive and interactive via [data-part] */
+/* Make sanitized server SVGs responsive and turn every [data-part] label into a clear clickable pill */
 .diagram-svg-stage svg {
   width: 100%;
   height: auto;
-  max-height: 520px;
+  max-height: 540px;
   display: block;
   margin: 0 auto;
+  overflow: visible;
 }
 
 .diagram-svg-stage [data-part] {
+  cursor: pointer !important;
+  pointer-events: all !important;
+  outline: none;
+}
+
+/* Interactive visual shapes inside the diagram */
+.diagram-svg-stage [data-part-shape],
+.diagram-svg-stage [data-shared-part-shape] {
   cursor: pointer;
-  transition: fill 150ms ease, filter 150ms ease, font-weight 150ms ease;
+  transition: opacity 180ms ease, filter 180ms ease, stroke 180ms ease, stroke-width 180ms ease;
 }
 
-.diagram-svg-stage [data-part]:hover {
+.diagram-svg-stage [data-part-shape]:hover {
+  filter: brightness(1.07) drop-shadow(0 0 6px rgba(67, 56, 202, 0.35));
+}
+
+/* When a part with a distinct SVG shape is selected, softly dim non-selected shapes so the active part pops */
+.diagram-svg-stage svg[data-has-selection="true"][data-selection-mode="shape"] path:not([data-part-shape-active="true"]),
+.diagram-svg-stage svg[data-has-selection="true"][data-selection-mode="shape"] polygon:not([data-part-shape-active="true"]),
+.diagram-svg-stage svg[data-has-selection="true"][data-selection-mode="shape"] ellipse:not([data-part-shape-active="true"]),
+.diagram-svg-stage svg[data-has-selection="true"][data-selection-mode="shape"] circle:not([data-part-shape-active="true"]),
+.diagram-svg-stage svg[data-has-selection="true"][data-selection-mode="shape"] rect:not([data-part-shape-active="true"]):not(.diagram-label-pill) {
+  opacity: 0.42;
+}
+
+/* Keep label pills, pointers, anchors, and spotlight rings at crisp 100% opacity */
+.diagram-svg-stage svg[data-has-selection="true"] .diagram-added-labels *,
+.diagram-svg-stage svg[data-has-selection="true"] .diagram-injected-label *,
+.diagram-svg-stage svg[data-has-selection="true"] .diagram-part-spotlight *,
+.diagram-svg-stage svg[data-has-selection="true"] defs * {
+  opacity: 1 !important;
+}
+
+/* Highlighted active visual shape inside the SVG */
+.diagram-svg-stage [data-part-shape-active="true"] {
+  opacity: 1 !important;
+  stroke: #4338ca !important;
+  stroke-width: 2.5px !important;
+  filter: brightness(1.06) saturate(1.12) drop-shadow(0 0 10px rgba(67, 56, 202, 0.6)) !important;
+}
+
+/* Downstream ripple highlight on the existing SVG when What-If Failure Simulator is open */
+.diagram-svg-stage [data-part-shape-affected="true"] {
+  opacity: 0.92 !important;
+  stroke: #d97706 !important;
+  stroke-width: 2.2px !important;
+  filter: drop-shadow(0 0 8px rgba(217, 119, 6, 0.55)) !important;
+}
+
+.diagram-svg-stage .diagram-injected-label[data-part-affected="true"] .diagram-label-pill {
+  fill: #fef3c7 !important;
+  stroke: #d97706 !important;
+  stroke-width: 1.6;
+}
+
+.diagram-svg-stage .diagram-injected-label[data-part-affected="true"] .diagram-label-dot {
+  fill: #d97706;
+}
+
+.diagram-svg-stage .diagram-label-pill {
+  fill: rgba(239, 244, 255, 0.96);
+  stroke: #c7c4d7;
+  stroke-width: 1.2;
+  transition: fill 150ms ease, stroke 150ms ease, filter 150ms ease;
+  filter: drop-shadow(0 1px 2px rgba(11, 28, 48, 0.08));
+}
+
+.diagram-svg-stage .diagram-label-dot {
+  fill: #4338ca;
+  transition: fill 150ms ease;
+}
+
+.diagram-svg-stage .diagram-label-text {
+  fill: #0b1c30 !important;
+  font-weight: 600;
+  transition: fill 150ms ease;
+}
+
+.diagram-svg-stage .diagram-label-leader {
+  transition: stroke 150ms ease, stroke-width 150ms ease;
+}
+
+.diagram-svg-stage .diagram-label-anchor-ring {
+  transition: stroke 150ms ease, fill 150ms ease, filter 150ms ease;
+}
+
+/* Hover state for both injected pointed <g> pills and native enhanced <text> + <rect> labels */
+.diagram-svg-stage .diagram-injected-label:hover .diagram-label-pill {
+  fill: #dce9ff;
+  stroke: #4338ca;
+  filter: drop-shadow(0 3px 8px rgba(67, 56, 202, 0.22));
+}
+
+.diagram-svg-stage .diagram-injected-label:hover .diagram-label-leader {
+  stroke: #4338ca;
+  stroke-dasharray: none;
+}
+
+.diagram-svg-stage .diagram-injected-label:hover .diagram-label-anchor-ring {
+  fill: #e3dfff;
+  filter: drop-shadow(0 0 5px rgba(67, 56, 202, 0.5));
+}
+
+/* Active / selected state matching Stitch's Deep Indigo selected label badge & pointer */
+.diagram-svg-stage .diagram-injected-label[data-part-active="true"] .diagram-label-pill {
   fill: #4338ca !important;
-  text-decoration: underline;
-  filter: drop-shadow(0 1px 6px rgba(67, 56, 202, 0.3));
+  stroke: #2a14b4 !important;
+  stroke-width: 1.8;
+  filter: drop-shadow(0 4px 12px rgba(67, 56, 202, 0.35));
 }
 
-.diagram-svg-stage [data-part][data-part-active="true"] {
-  fill: #2a14b4 !important;
+.diagram-svg-stage .diagram-injected-label[data-part-active="true"] .diagram-label-text,
+.diagram-svg-stage text[data-part][data-part-active="true"],
+.diagram-svg-stage text[data-part][data-part-active="true"] tspan {
+  fill: #ffffff !important;
   font-weight: 700 !important;
-  text-decoration: underline;
-  filter: drop-shadow(0 2px 8px rgba(42, 20, 180, 0.4));
 }
+
+.diagram-svg-stage .diagram-injected-label[data-part-active="true"] .diagram-label-dot {
+  fill: #89f5e7;
+}
+
+.diagram-svg-stage .diagram-injected-label[data-part-active="true"] .diagram-label-leader {
+  stroke: #4338ca;
+  stroke-dasharray: none;
+  stroke-width: 2.4;
+}
+
+.diagram-svg-stage .diagram-injected-label[data-part-active="true"] .diagram-label-anchor-ring {
+  fill: #4338ca;
+  stroke: #ffffff;
+  filter: drop-shadow(0 0 8px rgba(67, 56, 202, 0.65));
+}
+
+.diagram-svg-stage .diagram-injected-label[data-part-active="true"] .diagram-label-anchor {
+  fill: #89f5e7;
+}
+
+/* Custom range slider thumb for scrubbing between diagram parts */
+.part-range-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: #4338ca;
+  border: 2.5px solid #ffffff;
+  box-shadow: 0 2px 6px rgba(42, 20, 180, 0.35);
+  cursor: pointer;
+  transition: transform 120ms ease, background 120ms ease;
+}
+
+.part-range-slider::-webkit-slider-thumb:hover {
+  background: #2a14b4;
+  transform: scale(1.12);
+}
+
+.part-range-slider::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: #4338ca;
+  border: 2.5px solid #ffffff;
+  box-shadow: 0 2px 6px rgba(42, 20, 180, 0.35);
+  cursor: pointer;
+  transition: transform 120ms ease, background 120ms ease;
+}
+

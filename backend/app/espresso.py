@@ -9,6 +9,7 @@ URL = "https://ls-espresso-openai-yezmxbhcwq-ew.a.run.app/v1/chat/completions"
 
 # Espresso allows 2 requests/second per user, so never send more than 2 at once.
 _slots = asyncio.Semaphore(2)
+_http = httpx.AsyncClient(timeout=180.0)
 
 
 class EspressoError(Exception):
@@ -18,16 +19,18 @@ class EspressoError(Exception):
 
 
 async def draw(prompt: str, attempts: int = 3) -> str:
-    async with _slots, httpx.AsyncClient(timeout=300) as client:
+    async with _slots:
         for attempt in range(attempts):
-            resp = await client.post(
+            resp = await _http.post(
                 URL,
                 headers={"Authorization": f"Bearer {config.ESPRESSO_API_KEY}"},
                 json={"model": "espresso", "messages": [{"role": "user", "content": prompt}]},
             )
             if resp.status_code == 200:
                 return resp.json()["choices"][0]["message"]["content"]
-            error = (resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}).get("error", {})
+            error = (
+                resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
+            ).get("error", {})
             retryable = resp.status_code in (429, 502, 504)
             if not retryable or attempt == attempts - 1:
                 raise EspressoError(resp.status_code, error.get("code", "unknown"), error.get("message", resp.text[:200]))

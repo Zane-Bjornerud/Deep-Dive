@@ -17,15 +17,34 @@ function readSavedDeck() {
 }
 
 export default function App() {
-  const [currentDiagram, setCurrentDiagram] = useState(null);
-  const [selectedPartIndex, setSelectedPartIndex] = useState(null);
+  const [openLayers, setOpenLayers] = useState([]); // [{ key, diagram }]
+  const [activeLayerKey, setActiveLayerKey] = useState(null);
+  const [selectedByLayer, setSelectedByLayer] = useState({});
   const [loadingTarget, setLoadingTarget] = useState(null); // { topic, parentPath }
   const [error, setError] = useState("");
   const [savedDiagrams, setSavedDiagrams] = useState(readSavedDeck);
 
-  // Client-side path cache mirrors backend LRU so breadcrumb back-clicks are 0ms
+  // Client-side path cache mirrors backend LRU so breadcrumb & tab switches are 0ms
   const cacheRef = useRef(new Map());
   const requestIdRef = useRef(0);
+
+  const activeEntry = openLayers.find((entry) => entry.key === activeLayerKey) || null;
+  const currentDiagram = activeEntry ? activeEntry.diagram : null;
+  const selectedPartIndex =
+    activeLayerKey && selectedByLayer[activeLayerKey] !== undefined
+      ? selectedByLayer[activeLayerKey]
+      : null;
+
+  const activateDiagram = (data) => {
+    const canonicalKey = cacheKeyFor(data.topic, data.path.slice(0, -1));
+    setOpenLayers((prev) => {
+      if (prev.some((entry) => entry.key === canonicalKey)) {
+        return prev;
+      }
+      return [...prev, { key: canonicalKey, diagram: data }];
+    });
+    setActiveLayerKey(canonicalKey);
+  };
 
   const persistSaved = (next) => {
     setSavedDiagrams(next);
@@ -45,8 +64,7 @@ export default function App() {
     if (cacheRef.current.has(key)) {
       const cached = cacheRef.current.get(key);
       setLoadingTarget(null);
-      setCurrentDiagram(cached);
-      setSelectedPartIndex(null);
+      activateDiagram(cached);
       return;
     }
 
@@ -55,11 +73,11 @@ export default function App() {
 
     try {
       const data = await fetchDiagram(cleanTopic, parentPath);
+      const canonicalKey = cacheKeyFor(data.topic, data.path.slice(0, -1));
       cacheRef.current.set(key, data);
-      cacheRef.current.set(cacheKeyFor(data.topic, data.path.slice(0, -1)), data);
+      cacheRef.current.set(canonicalKey, data);
       if (reqId !== requestIdRef.current) return;
-      setCurrentDiagram(data);
-      setSelectedPartIndex(null);
+      activateDiagram(data);
     } catch (err) {
       if (reqId !== requestIdRef.current) return;
       setError(err instanceof Error ? err.message : "Failed to generate diagram.");
@@ -70,17 +88,53 @@ export default function App() {
     }
   };
 
+  const handleSelectLayer = (key) => {
+    requestIdRef.current += 1;
+    setLoadingTarget(null);
+    setError("");
+    setActiveLayerKey(key);
+  };
+
+  const handleCloseLayer = (keyToClose) => {
+    setOpenLayers((prev) => {
+      const idx = prev.findIndex((entry) => entry.key === keyToClose);
+      if (idx === -1) return prev;
+      const next = prev.filter((entry) => entry.key !== keyToClose);
+      if (activeLayerKey === keyToClose) {
+        // Jump to parent layer if open, otherwise adjacent remaining tab, else Home
+        const closing = prev[idx].diagram;
+        const parentPath = closing.path.slice(0, -1);
+        const parentKey =
+          parentPath.length > 0
+            ? cacheKeyFor(parentPath[parentPath.length - 1], parentPath.slice(0, -1))
+            : null;
+        const parentTab = parentKey ? next.find((e) => e.key === parentKey) : null;
+        const fallbackTab = parentTab || next[Math.max(0, idx - 1)] || null;
+        setActiveLayerKey(fallbackTab ? fallbackTab.key : null);
+      }
+      return next;
+    });
+    setSelectedByLayer((prev) => {
+      if (!(keyToClose in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[keyToClose];
+      return copy;
+    });
+  };
+
+  const handleSelectPart = (index) => {
+    if (!activeLayerKey) return;
+    setSelectedByLayer((prev) => ({ ...prev, [activeLayerKey]: index }));
+  };
+
   const handleGoHome = () => {
     requestIdRef.current += 1;
     setLoadingTarget(null);
-    setCurrentDiagram(null);
-    setSelectedPartIndex(null);
+    setActiveLayerKey(null);
     setError("");
   };
 
-  const currentKey = currentDiagram
-    ? cacheKeyFor(currentDiagram.topic, currentDiagram.path.slice(0, -1))
-    : "";
+  const currentKey = activeLayerKey || "";
   const isCurrentSaved = Boolean(
     currentKey && savedDiagrams.some((entry) => entry.key === currentKey)
   );
@@ -111,6 +165,13 @@ export default function App() {
     <div className="min-h-screen flex flex-col bg-surface text-on-surface font-body-md text-body-md">
       <Header
         onGoHome={handleGoHome}
+        openLayersCount={openLayers.length}
+        isOnHome={!loadingTarget && !currentDiagram}
+        onResumeLayers={() => {
+          if (openLayers.length > 0) {
+            setActiveLayerKey(openLayers[openLayers.length - 1].key);
+          }
+        }}
         savedDiagrams={savedDiagrams}
         onSelectSaved={(entry) => handleExplore(entry.topic, entry.parentPath)}
         onRemoveSaved={handleRemoveSaved}
@@ -123,8 +184,12 @@ export default function App() {
         ) : currentDiagram ? (
           <ExplorerView
             diagram={currentDiagram}
+            openLayers={openLayers}
+            activeLayerKey={activeLayerKey}
+            onSelectLayer={handleSelectLayer}
+            onCloseLayer={handleCloseLayer}
             selectedPartIndex={selectedPartIndex}
-            onSelectPart={setSelectedPartIndex}
+            onSelectPart={handleSelectPart}
             onExplore={handleExplore}
             onGoHome={handleGoHome}
             isSaved={isCurrentSaved}

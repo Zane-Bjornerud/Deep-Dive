@@ -2,6 +2,9 @@ import React, { useState } from "react";
 
 export default function Header({
   onGoHome,
+  openLayersCount = 0,
+  isOnHome = true,
+  onResumeLayers,
   savedDiagrams,
   onSelectSaved,
   onRemoveSaved,
@@ -81,6 +84,19 @@ export default function Header({
         </nav>
 
         <div className="flex items-center gap-space-sm flex-shrink-0">
+          {isOnHome && openLayersCount > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpenDrawer(null);
+                onResumeLayers?.();
+              }}
+              className="flex items-center gap-1.5 bg-primary-fixed hover:bg-primary-container text-primary hover:text-on-primary px-space-md py-space-xs rounded-full font-label-sm text-label-sm transition-colors"
+            >
+              <span className="material-symbols-outlined text-[15px]">layers</span>
+              <span>Open Layers ({openLayersCount})</span>
+            </button>
+          )}
           <div className="hidden sm:flex items-center gap-space-xs bg-surface-container-low border border-outline-variant/40 px-space-md py-space-xs rounded-full">
             <span className="w-2 h-2 rounded-full bg-tertiary-container" />
             <span className="font-label-sm text-label-sm text-on-surface">F13 Track</span>
