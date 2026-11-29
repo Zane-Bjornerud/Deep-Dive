@@ -1,5 +1,6 @@
 """Guided vocal walkthrough: Gemini 4 writes a cohesive tour script -> Gradium synthesizes natural WAV speech."""
 import asyncio
+import ipaddress
 import logging
 import os
 import re
@@ -123,23 +124,30 @@ def _sanitize_base_url(raw_url: str, api_key: str = "") -> str:
     candidate = val if "://" in val else f"https://{val}"
     if candidate.startswith("wss://"):
         candidate = "https://" + candidate[len("wss://") :]
-    elif candidate.startswith("ws://"):
-        candidate = "http://" + candidate[len("ws://") :]
 
     try:
         parsed = urllib.parse.urlparse(candidate)
     except ValueError:
         return ""
 
-    if parsed.scheme not in ("http", "https"):
+    # Strictly require HTTPS on official Gradium domains (prevents SSRF / metadata probing)
+    if parsed.scheme != "https":
+        logger.warning("Ignoring non-HTTPS GRADIUM_BASE_URL; using default Gradium endpoint.")
         return ""
-    host = (parsed.hostname or "").strip()
+    host = (parsed.hostname or "").strip().lower()
     if not host:
         return ""
-    is_local = host in ("localhost", "127.0.0.1")
-    is_valid_domain = "." in host and all(0 < len(lbl) <= 63 for lbl in host.split("."))
-    if not (is_local or is_valid_domain):
-        logger.warning("Ignoring invalid GRADIUM_BASE_URL (not a valid domain); using default Gradium endpoint.")
+    try:
+        ipaddress.ip_address(host)
+        logger.warning("Ignoring IP-literal GRADIUM_BASE_URL; using default Gradium endpoint.")
+        return ""
+    except ValueError:
+        pass
+
+    is_valid_labels = "." in host and all(0 < len(lbl) <= 63 for lbl in host.split("."))
+    is_gradium_domain = host == "gradium.ai" or host.endswith(".gradium.ai")
+    if not (is_valid_labels and is_gradium_domain):
+        logger.warning("Ignoring untrusted GRADIUM_BASE_URL host; using default Gradium endpoint.")
         return ""
 
     # Strip trailing /speech/tts if someone pasted a full WebSocket endpoint URL from docs
@@ -147,7 +155,7 @@ def _sanitize_base_url(raw_url: str, api_key: str = "") -> str:
     if not clean_path.endswith("/"):
         clean_path += "/"
     netloc = f"{host}:{parsed.port}" if parsed.port else host
-    return urllib.parse.urlunparse((parsed.scheme, netloc, clean_path, "", "", ""))
+    return urllib.parse.urlunparse(("https", netloc, clean_path, "", "", ""))
 
 
 def resolve_gradium_key() -> str:
@@ -340,7 +348,8 @@ async def synthesize_wav(text: str, voice_id: str | None = None) -> bytes:
             try:
                 return await _tts_once(explicit_url, api_key, resolved_voice, clean_text)
             except Exception as exc:
-                raise GradiumSynthesisError(f"Gradium TTS failed: {exc}") from exc
+                logger.warning("Gradium TTS failed on explicit base URL (%s)", type(exc).__name__)
+                raise GradiumSynthesisError("Gradium voice synthesis service failed. Please try again.") from exc
 
         candidates = (
             [_working_base_url] + [u for u in _CANDIDATE_BASE_URLS if u != _working_base_url]
@@ -366,4 +375,5 @@ async def synthesize_wav(text: str, voice_id: str | None = None) -> bytes:
                     continue
                 break
 
-        raise GradiumSynthesisError(f"Gradium TTS failed: {last_err}")
+        logger.warning("Gradium TTS failed across candidate regions (%s)", type(last_err).__name__ if last_err else "unknown")
+        raise GradiumSynthesisError("Gradium voice synthesis failed. Check your GRADIUM_API_KEY and try again.")

@@ -2,4 +2,10 @@
 .env.*
 .venv/
 __pycache__/
+*.py[cod]
+.pytest_cache/
+.cache/
 .git/
+.gitignore
+.DS_Store
+README.md

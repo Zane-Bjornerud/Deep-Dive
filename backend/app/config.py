@@ -38,3 +38,4 @@ MODEL_IDS = {
 ALLOWED_ORIGINS = [
     o.strip() for o in os.environ.get("ALLOWED_ORIGINS", "http://localhost:5173").split(",") if o.strip()
 ]
+RATE_LIMIT_PER_MIN = max(5, int(_env("RATE_LIMIT_PER_MIN", "45")))

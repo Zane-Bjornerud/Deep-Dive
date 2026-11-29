@@ -12,6 +12,8 @@ from . import config
 _client = genai.Client(api_key=config.GEMINI_API_KEY)
 
 MAX_IMAGE_BYTES = 4 * 1024 * 1024  # 4 MB decoded ceiling (Aikido DoS guard)
+MAX_IMAGE_DIMENSION = 8192  # Pixel-bomb width/height ceiling
+MAX_IMAGE_PIXELS = 25_000_000  # 25 MP total pixel ceiling
 _DATA_URL_RE = re.compile(r"^data:(image/[a-zA-Z0-9.+-]+);base64,", re.IGNORECASE)
 
 
@@ -194,6 +196,14 @@ def validate_and_normalize_image(
 
     _ = declared_mime
     width, height = get_image_dimensions(binary, actual_mime)
+    if (
+        width > MAX_IMAGE_DIMENSION
+        or height > MAX_IMAGE_DIMENSION
+        or (width * height) > MAX_IMAGE_PIXELS
+    ):
+        raise ImageValidationError(
+            "Image dimensions exceed the maximum supported resolution (max 8192px / 25 MP)."
+        )
     clean_b64 = base64.b64encode(binary).decode("ascii")
     digest = hashlib.sha256(binary).hexdigest()
     return clean_b64, actual_mime, digest, width, height

@@ -6,6 +6,7 @@ import {
   getHostname,
   isSafeHttpUrl,
 } from "../api";
+import { mountSanitizedSvg } from "../svgSanitizer";
 
 const VOCAL_VOICES = [
   { id: "LFZvm12tW_z0xfGo", label: "Kent · Relaxed" },
@@ -101,6 +102,7 @@ export default function ExplorerView({
   searchQueryRef.current = searchQuery;
   const partAnchorsRef = useRef(new Map()); // Map<partIndex, { x, y }> in root SVG viewBox coords
   const partShapesRef = useRef(new Map()); // Map<partIndex, Element[]> for unified shape-glow highlight
+  const quizOrigNodesRef = useRef(new Map()); // Map<Element, Node[]> preserving native <text> child nodes without innerHTML
 
   const selectedPart =
     selectedPartIndex !== null && diagram.parts[selectedPartIndex]
@@ -169,11 +171,12 @@ export default function ExplorerView({
     setWhatIfLoading(false);
   }, [selectedPartIndex, diagram.path.join(" > ")]);
 
-  // Wrap native <text data-part> nodes in clickable pills AND map every part to its visual SVG shape
+  // Mount sanitized SVG, wrap native <text data-part> nodes in clickable pills, and map every part to its visual SVG shape
   useEffect(() => {
     const root = svgHostRef.current;
     if (!root) return;
-    const svgEl = root.querySelector("svg");
+    quizOrigNodesRef.current = new Map();
+    const svgEl = mountSanitizedSvg(root, diagram.svg);
     if (!svgEl) return;
 
     const svgNS = "http://www.w3.org/2000/svg";
@@ -1266,27 +1269,39 @@ export default function ExplorerView({
       const textEl = groupEl.querySelector("text");
       if (!textEl || Number.isNaN(idx)) return;
 
-      if (textEl.dataset.origHtml === undefined) {
-        textEl.dataset.origHtml = textEl.innerHTML;
+      if (!quizOrigNodesRef.current.has(textEl)) {
+        quizOrigNodesRef.current.set(
+          textEl,
+          Array.from(textEl.childNodes).map((n) => n.cloneNode(true))
+        );
       }
+      const restoreOrigLabel = () => {
+        const origNodes = quizOrigNodesRef.current.get(textEl);
+        if (origNodes) {
+          textEl.replaceChildren(...origNodes.map((n) => n.cloneNode(true)));
+        }
+      };
 
       groupEl.removeAttribute("data-quiz-masked");
       groupEl.removeAttribute("data-quiz-solved");
       groupEl.removeAttribute("data-quiz-wrong");
 
       if (!quizMode) {
-        if (textEl.innerHTML !== textEl.dataset.origHtml) {
-          textEl.innerHTML = textEl.dataset.origHtml;
+        if (textEl.dataset.quizMaskedNow === "true") {
+          delete textEl.dataset.quizMaskedNow;
+          restoreOrigLabel();
           refitNativePill(groupEl, textEl);
         }
         return;
       }
 
       if (solvedSet.has(idx)) {
-        textEl.innerHTML = textEl.dataset.origHtml;
+        delete textEl.dataset.quizMaskedNow;
+        restoreOrigLabel();
         refitNativePill(groupEl, textEl);
         groupEl.setAttribute("data-quiz-solved", "true");
       } else {
+        textEl.dataset.quizMaskedNow = "true";
         textEl.textContent = `? #${idx + 1}`;
         refitNativePill(groupEl, textEl);
         groupEl.setAttribute("data-quiz-masked", "true");
@@ -1796,7 +1811,7 @@ export default function ExplorerView({
                 </div>
               </div>
 
-              {/* Injected Sanitized SVG Stage */}
+              {/* Mounted Sanitized SVG Stage */}
               <div className="relative z-10 flex-1 w-full flex items-center justify-center overflow-auto py-space-md">
                 <div
                   ref={svgHostRef}
@@ -1808,7 +1823,6 @@ export default function ExplorerView({
                     transformOrigin: "center center",
                   }}
                   className="diagram-svg-stage w-full transition-transform duration-150"
-                  dangerouslySetInnerHTML={{ __html: diagram.svg }}
                 />
               </div>
 

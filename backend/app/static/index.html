@@ -50,8 +50,42 @@ const $ = (id) => document.getElementById(id);
 let current = null;   // last /diagram response
 let selected = null;  // selected part
 
+const DISALLOWED_SVG_TAGS = new Set([
+  "script", "foreignobject", "iframe", "frame", "frameset", "object", "embed",
+  "applet", "audio", "video", "canvas", "meta", "link", "base", "form", "input",
+  "button", "textarea", "select", "set", "animate", "animatemotion",
+  "animatetransform", "animatecolor", "mpath", "discard", "a",
+]);
+
+function mountSafeSvg(host, rawSvg) {
+  host.replaceChildren();
+  const doc = new DOMParser().parseFromString(String(rawSvg || ""), "text/html");
+  const svg = doc.querySelector("svg");
+  if (!svg) return;
+  Array.from(svg.querySelectorAll("*")).forEach((el) => {
+    if (DISALLOWED_SVG_TAGS.has(el.tagName.toLowerCase())) {
+      el.remove();
+      return;
+    }
+    Array.from(el.attributes).forEach((attr) => {
+      const name = attr.name.toLowerCase();
+      if (name.startsWith("on")) {
+        el.removeAttribute(attr.name);
+      } else if (name === "href" || name === "xlink:href" || name === "src") {
+        const val = (attr.value || "").trim();
+        const ok = /^#[A-Za-z0-9_.:-]+$/.test(val) || /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=\s]+$/i.test(val);
+        if (!ok) el.removeAttribute(attr.name);
+      }
+    });
+  });
+  host.replaceChildren(document.importNode(svg, true));
+}
+
 async function load(topic, parent_path = []) {
-  $("diagram").innerHTML = '<p class="muted">Drawing… (new diagrams take 10-60 seconds)</p>';
+  const statusP = document.createElement("p");
+  statusP.className = "muted";
+  statusP.textContent = "Drawing… (new diagrams take 10-60 seconds)";
+  $("diagram").replaceChildren(statusP);
   $("part").hidden = true;
   const res = await fetch("/diagram", {
     method: "POST",
@@ -66,18 +100,18 @@ async function load(topic, parent_path = []) {
 
 function render() {
   // Breadcrumbs: click one to go back up (instant, it's cached)
-  $("crumbs").innerHTML = "";
+  $("crumbs").replaceChildren();
   current.path.forEach((name, i) => {
     const a = document.createElement("a");
     a.textContent = name;
     a.onclick = () => load(name, current.path.slice(0, i));
     $("crumbs").append(a, i < current.path.length - 1 ? " › " : "");
   });
-  $("diagram").innerHTML = current.svg;  // server already sanitised it
+  mountSafeSvg($("diagram"), current.svg);
   $("title").textContent = current.title;
   $("summary").textContent = current.summary;
   // Parts not found inside the picture still get a button
-  $("chips").innerHTML = "";
+  $("chips").replaceChildren();
   current.parts.forEach((p) => {
     const b = document.createElement("button");
     b.textContent = p.label + (p.in_svg ? "" : " *");
@@ -97,7 +131,7 @@ function select(index) {
   $("part").hidden = false;
   $("part-label").textContent = selected.label;
   $("about").textContent = selected.description;
-  $("sources").innerHTML = "";
+  $("sources").replaceChildren();
   selected.sources.forEach((s) => {
     if (!/^https?:\/\//.test(s.url)) return;  // only real web links
     const li = document.createElement("li");

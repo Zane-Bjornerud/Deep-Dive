@@ -109,7 +109,7 @@ export default function LoadingView({ topic, parentPath, isPhoto = false, previe
               </div>
             </div>
 
-            {isPhoto && previewUrl && (
+            {isPhoto && typeof previewUrl === "string" && previewUrl.startsWith("data:image/") && (
               <div className="mb-space-md p-1.5 rounded-xl bg-surface-container-low border border-outline-variant/35 shadow-sm flex items-center gap-space-sm w-full">
                 <img
                   src={previewUrl}

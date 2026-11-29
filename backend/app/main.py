@@ -2,10 +2,10 @@
 import asyncio
 import logging
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
@@ -33,6 +33,59 @@ app.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type"],
 )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    raw_path = request.scope.get("path", "")
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    if raw_path == "/":
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'"
+        )
+    elif not raw_path.startswith(("/docs", "/redoc", "/openapi.json")):
+        response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
+    return response
+
+
+_rate_buckets: dict[str, deque[float]] = {}
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        # Cloud Run appends the connecting client IP right before its load balancer
+        parts = [p.strip() for p in forwarded.split(",") if p.strip()]
+        if parts:
+            return parts[-1][:64]
+    return (request.client.host if request.client else "local")[:64]
+
+
+def _enforce_rate_limit(request: Request) -> None:
+    now = time.monotonic()
+    ip = _client_ip(request)
+    bucket = _rate_buckets.get(ip)
+    if bucket is None:
+        if len(_rate_buckets) >= 2048:
+            # Evict oldest tracked IP bucket to bound memory
+            _rate_buckets.pop(next(iter(_rate_buckets)), None)
+        bucket = deque()
+        _rate_buckets[ip] = bucket
+    cutoff = now - 60.0
+    while bucket and bucket[0] < cutoff:
+        bucket.popleft()
+    if len(bucket) >= config.RATE_LIMIT_PER_MIN:
+        raise HTTPException(
+            429,
+            "Rate limit reached. Please wait a moment before generating more diagrams.",
+        )
+    bucket.append(now)
 
 
 class DiagramRequest(BaseModel):
@@ -111,7 +164,7 @@ def health():
 
 
 @app.post("/diagram")
-async def diagram(req: DiagramRequest):
+async def diagram(req: DiagramRequest, request: Request):
     t0 = time.perf_counter()
     topic = req.topic.strip()
     if not topic:
@@ -122,11 +175,13 @@ async def diagram(req: DiagramRequest):
         _cache.move_to_end(key)
         return _cache[key]
 
+    _enforce_rate_limit(request)
     t_gate = time.perf_counter()
     try:
         diagrammable = await gate.is_diagrammable(topic, path)
     except Exception as e:
-        raise HTTPException(502, f"Topic check failed: {e}")
+        logger.warning("Topic gate failed (%s)", type(e).__name__)
+        raise HTTPException(502, "Topic validation service is temporarily unavailable. Please try again.")
     gate_ms = int((time.perf_counter() - t_gate) * 1000)
     if not diagrammable:
         raise HTTPException(
@@ -146,7 +201,8 @@ async def diagram(req: DiagramRequest):
     try:
         plan = await planner.plan(topic, path, found)
     except Exception as e:
-        raise HTTPException(502, f"Planning failed: {e}")
+        logger.warning("Diagram planning failed (%s)", type(e).__name__)
+        raise HTTPException(502, "Diagram planning failed. Please try again.")
     if plan is None:
         raise HTTPException(502, "Planning returned no result")
     plan_ms = int((time.perf_counter() - t_plan) * 1000)
@@ -164,7 +220,9 @@ async def diagram(req: DiagramRequest):
     if getattr(plan, "diagram_kind", "physical") == "schematic":
         # Computational / ML / block-architecture diagrams render directly as clean vector schematics
         # instead of F13 Espresso (which is trained strictly on physical objects).
-        svg = svg_tools.build_schematic_svg(plan.title, plan.parts, getattr(plan, "edges", []))
+        svg = svg_tools.sanitize(
+            svg_tools.build_schematic_svg(plan.title, plan.parts, getattr(plan, "edges", []))
+        )
         raw_hash = svg_tools.raw_svg_fingerprint(svg)
         in_svg = set(range(len(plan.parts)))
         svg_labels = list(labels)
@@ -311,7 +369,7 @@ def _match_sources_for_part(label: str, desc: str, found: list[dict]) -> list[di
 
 
 @app.post("/diagram-from-image")
-async def diagram_from_image(req: PhotoDiagramRequest):
+async def diagram_from_image(req: PhotoDiagramRequest, request: Request):
     t0 = time.perf_counter()
     try:
         clean_b64, actual_mime, img_hash, img_w, img_h = vision_planner.validate_and_normalize_image(
@@ -326,11 +384,13 @@ async def diagram_from_image(req: PhotoDiagramRequest):
         _photo_cache.move_to_end(photo_key)
         return _photo_cache[photo_key]
 
+    _enforce_rate_limit(request)
     t_gate = time.perf_counter()
     try:
         diagrammable = await gate.is_image_diagrammable(clean_b64, actual_mime, clean_hint)
     except Exception as e:
-        raise HTTPException(502, f"Image check failed: {e}")
+        logger.warning("Image gate failed (%s)", type(e).__name__)
+        raise HTTPException(502, "Image check service is temporarily unavailable. Please try again.")
     gate_ms = int((time.perf_counter() - t_gate) * 1000)
 
     if not diagrammable:
@@ -344,7 +404,8 @@ async def diagram_from_image(req: PhotoDiagramRequest):
     try:
         plan = await vision_planner.plan_from_image(clean_b64, actual_mime, clean_hint)
     except Exception as e:
-        raise HTTPException(502, f"Photo analysis failed: {e}")
+        logger.warning("Photo analysis failed (%s)", type(e).__name__)
+        raise HTTPException(502, "Photo analysis failed. Please try again.")
     plan_ms = int((time.perf_counter() - t_plan) * 1000)
 
     topic = plan.topic.strip() or plan.title.strip()
@@ -358,15 +419,17 @@ async def diagram_from_image(req: PhotoDiagramRequest):
     tavily_ms = int((time.perf_counter() - t_tavily) * 1000)
 
     # Preserve the student's exact uploaded image and overlay interactive bounding-box hotspots + clickable pills
-    svg = svg_tools.build_photo_svg(
-        image_b64=clean_b64,
-        mime_type=actual_mime,
-        img_w=img_w,
-        img_h=img_h,
-        parts=[
-            {"index": i, "label": p.label, "box_2d": p.box_2d}
-            for i, p in enumerate(plan.parts)
-        ],
+    svg = svg_tools.sanitize(
+        svg_tools.build_photo_svg(
+            image_b64=clean_b64,
+            mime_type=actual_mime,
+            img_w=img_w,
+            img_h=img_h,
+            parts=[
+                {"index": i, "label": p.label, "box_2d": p.box_2d}
+                for i, p in enumerate(plan.parts)
+            ],
+        )
     )
     raw_hash = img_hash
     svg_labels = [p.label for p in plan.parts]
@@ -430,7 +493,7 @@ async def diagram_from_image(req: PhotoDiagramRequest):
 
 
 @app.post("/what-if")
-async def what_if_endpoint(req: WhatIfRequest):
+async def what_if_endpoint(req: WhatIfRequest, request: Request):
     t0 = time.perf_counter()
     part = req.part.strip()
     if not part:
@@ -443,6 +506,7 @@ async def what_if_endpoint(req: WhatIfRequest):
         _what_if_cache.move_to_end(key)
         return _what_if_cache[key]
 
+    _enforce_rate_limit(request)
     query = what_if.build_failure_query(part, path)
     try:
         found = await sources.search(query, max_results=4)
@@ -452,7 +516,8 @@ async def what_if_endpoint(req: WhatIfRequest):
     try:
         sim = await what_if.simulate(part, path, other_parts, found)
     except Exception as e:
-        raise HTTPException(502, f"What-if simulation failed: {e}")
+        logger.warning("What-if simulation failed (%s)", type(e).__name__)
+        raise HTTPException(502, "Failure simulation is temporarily unavailable. Please try again.")
 
     other_norm = {p.lower(): p for p in other_parts}
     result = {
@@ -487,7 +552,7 @@ async def what_if_endpoint(req: WhatIfRequest):
 
 
 @app.post("/part-detail")
-async def part_detail_endpoint(req: PartDetailRequest):
+async def part_detail_endpoint(req: PartDetailRequest, request: Request):
     t0 = time.perf_counter()
     part = req.part.strip()
     if not part:
@@ -500,6 +565,7 @@ async def part_detail_endpoint(req: PartDetailRequest):
         _part_detail_cache.move_to_end(detail_key)
         return _part_detail_cache[detail_key]
 
+    _enforce_rate_limit(request)
     query = _build_search_query(part, path)
     try:
         found = await sources.search(query, max_results=3)
@@ -509,7 +575,8 @@ async def part_detail_endpoint(req: PartDetailRequest):
     try:
         detail = await part_detail.describe_part(part, path, found)
     except Exception as e:
-        raise HTTPException(502, f"Part description failed: {e}")
+        logger.warning("Part description failed (%s)", type(e).__name__)
+        raise HTTPException(502, "Part description is temporarily unavailable. Please try again.")
 
     resolved_sources = [
         {"title": found[n]["title"], "url": found[n]["url"]}
@@ -541,7 +608,7 @@ async def part_detail_endpoint(req: PartDetailRequest):
 
 
 @app.post("/vocal-tour/script")
-async def vocal_tour_script_endpoint(req: VocalTourScriptRequest):
+async def vocal_tour_script_endpoint(req: VocalTourScriptRequest, request: Request):
     if not vocal_tour.has_api_key():
         raise HTTPException(
             503,
@@ -564,6 +631,7 @@ async def vocal_tour_script_endpoint(req: VocalTourScriptRequest):
         _vocal_script_cache.move_to_end(cache_key)
         return _vocal_script_cache[cache_key]
 
+    _enforce_rate_limit(request)
     try:
         script = await vocal_tour.generate_script(
             title=req.title.strip(),
@@ -572,7 +640,8 @@ async def vocal_tour_script_endpoint(req: VocalTourScriptRequest):
             parts=parts_dicts,
         )
     except Exception as e:
-        raise HTTPException(502, f"Vocal walkthrough script failed: {e}")
+        logger.warning("Vocal walkthrough script failed (%s)", type(e).__name__)
+        raise HTTPException(502, "Vocal walkthrough script is temporarily unavailable. Please try again.")
 
     logger.info(
         "vocal-tour-script path=%r parts=%d total=%dms",
@@ -588,7 +657,7 @@ async def vocal_tour_script_endpoint(req: VocalTourScriptRequest):
 
 
 @app.post("/vocal-tour/speech")
-async def vocal_tour_speech_endpoint(req: VocalTourSpeechRequest):
+async def vocal_tour_speech_endpoint(req: VocalTourSpeechRequest, request: Request):
     text = req.text.strip()
     if not text:
         raise HTTPException(400, "Speech text cannot be empty.")
@@ -605,13 +674,15 @@ async def vocal_tour_speech_endpoint(req: VocalTourSpeechRequest):
         _vocal_audio_cache.move_to_end(audio_key)
         return Response(content=_vocal_audio_cache[audio_key], media_type="audio/wav")
 
+    _enforce_rate_limit(request)
     t0 = time.perf_counter()
     try:
         wav_bytes = await vocal_tour.synthesize_wav(text, voice_id=resolved_voice)
     except vocal_tour.GradiumConfigError as e:
         raise HTTPException(503, str(e))
     except Exception as e:
-        raise HTTPException(502, f"Gradium voice synthesis failed: {e}")
+        logger.warning("Gradium voice synthesis failed (%s)", type(e).__name__)
+        raise HTTPException(502, "Gradium voice synthesis is temporarily unavailable. Please try again.")
 
     logger.info(
         "vocal-tour-speech chars=%d bytes=%d total=%dms",

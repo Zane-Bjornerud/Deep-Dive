@@ -68,8 +68,8 @@ Response:
 }
 ```
 
-Front-end tip: inject `svg` with `dangerouslySetInnerHTML`, add CSS `[data-part]{cursor:pointer}`,
-and use one click handler that reads `event.target.closest("[data-part]").dataset.part`.
+Front-end tip: parse and mount `svg` through a detached `DOMParser` allowlist sanitizer (`frontend/src/svgSanitizer.js`),
+add CSS `[data-part]{cursor:pointer}`, and use one click handler that reads `event.target.closest("[data-part]").dataset.part`.
 Parts with `in_svg: false` were not found in the picture: show them as buttons beside it.
 
 Expect 10 to 60 seconds per new diagram (Espresso is the slow step), so show a loading state.
@@ -87,14 +87,15 @@ gcloud auth login
 gcloud config set project YOUR_PROJECT_ID
 gcloud services enable run.googleapis.com cloudbuild.googleapis.com secretmanager.googleapis.com artifactregistry.googleapis.com
 
-# Store each key as a secret (export the three keys in your shell first)
+# Store each key as a secret (export the four keys in your shell first)
 printf '%s' "$ESPRESSO_API_KEY" | gcloud secrets create espresso-key --data-file=-
 printf '%s' "$GEMINI_API_KEY"   | gcloud secrets create gemini-key   --data-file=-
 printf '%s' "$TAVILY_API_KEY"   | gcloud secrets create tavily-key   --data-file=-
+printf '%s' "$GRADIUM_API_KEY"  | gcloud secrets create gradium-key  --data-file=-
 
 # Let Cloud Run's default service account read them
 PROJECT_NUMBER=$(gcloud projects describe $(gcloud config get-value project) --format='value(projectNumber)')
-for s in espresso-key gemini-key tavily-key; do
+for s in espresso-key gemini-key tavily-key gradium-key; do
   gcloud secrets add-iam-policy-binding $s \
     --member="serviceAccount:${PROJECT_NUMBER}-compute@developer.gserviceaccount.com" \
     --role=roles/secretmanager.secretAccessor
@@ -105,9 +106,9 @@ Deploy (run from `backend/`; Cloud Build builds the Dockerfile for you):
 
 ```bash
 cd backend
-gcloud run deploy diagram-api --source . --region europe-west1 \
+gcloud run deploy deepdive-api --source . --region europe-west1 \
   --allow-unauthenticated --timeout 300 --memory 512Mi --max-instances 3 \
-  --set-secrets ESPRESSO_API_KEY=espresso-key:latest,GEMINI_API_KEY=gemini-key:latest,TAVILY_API_KEY=tavily-key:latest \
+  --set-secrets ESPRESSO_API_KEY=espresso-key:latest,GEMINI_API_KEY=gemini-key:latest,TAVILY_API_KEY=tavily-key:latest,GRADIUM_API_KEY=gradium-key:latest \
   --set-env-vars ALLOWED_ORIGINS=http://localhost:5173
 ```
 

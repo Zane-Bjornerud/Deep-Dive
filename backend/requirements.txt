@@ -1,6 +1,10 @@
-fastapi==0.115.*
-uvicorn[standard]==0.32.*
-httpx==0.28.*
-google-genai>=3.5.0
-python-dotenv==1.0.*
+fastapi==0.165.*
+starlette>=1.10.0
+uvicorn[standard]==0.55.*
+httpx==0.29.*
+h11>=0.16.0
+aiohttp>=3.14.5
+google-genai>=3.6.1
+python-dotenv==1.2.*
 gradium>=0.6.5
+defusedxml==0.7.1

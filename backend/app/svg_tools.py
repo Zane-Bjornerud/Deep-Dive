@@ -11,7 +11,9 @@ Pipeline:
 import hashlib
 import html
 import re
-import xml.etree.ElementTree as ET
+from typing import Any
+
+from defusedxml import ElementTree as DET
 
 _SVG_EXTRACT_RE = re.compile(r"<svg\b[^>]*>.*</svg>", re.DOTALL | re.IGNORECASE)
 _SVG_OPEN_RE = re.compile(r"<svg\b([^>]*)>", re.DOTALL | re.IGNORECASE)
@@ -25,15 +27,97 @@ _NUM_RE = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
 _TRANSLATE_RE = re.compile(r"translate\(\s*([-+]?[0-9.]+)(?:[\s,]+([-+]?[0-9.]+))?\s*\)")
 _SCALE_RE = re.compile(r"scale\(\s*([-+]?[0-9.]+)(?:[\s,]+([-+]?[0-9.]+))?\s*\)")
 
+_DANGEROUS_PAIRED_TAGS = (
+    "script|foreignObject|iframe|frame|frameset|object|embed|applet|"
+    "audio|video|canvas|meta|link|base|form|input|button|textarea|select|"
+    "set|animate|animateMotion|animateTransform|animateColor|mpath|discard|handler|listener"
+)
+_PAIRED_DANGER_RE = re.compile(
+    rf"<({_DANGEROUS_PAIRED_TAGS})\b[^>]*>.*?</\1\s*>",
+    re.DOTALL | re.IGNORECASE,
+)
+_SINGLE_DANGER_RE = re.compile(
+    rf"</?(?:{_DANGEROUS_PAIRED_TAGS})\b[^>]*\/?>",
+    re.DOTALL | re.IGNORECASE,
+)
+_ANCHOR_WRAP_RE = re.compile(r"</?a\b[^>]*>", re.DOTALL | re.IGNORECASE)
+_EVENT_ATTR_RE = re.compile(
+    r'[\s/]+on[a-zA-Z0-9_-]+\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s/>]+)',
+    re.IGNORECASE,
+)
+_HREF_ATTR_RE = re.compile(
+    r'\b((?:xlink:)?href|src|action|formaction)\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s/>]+))',
+    re.IGNORECASE,
+)
+_SAFE_FRAG_RE = re.compile(r"^#[A-Za-z0-9_.:-]+$")
+_SAFE_RASTER_DATA_RE = re.compile(
+    r"^data:image/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=\s]+$",
+    re.IGNORECASE,
+)
+_UNSAFE_CSS_RE = re.compile(
+    r"@import[^;]*;?|expression\s*\([^)]*\)|-moz-binding\s*:[^;\"']*;?|behavior\s*:[^;\"']*;?|(?:javascript|vbscript)\s*:",
+    re.IGNORECASE,
+)
+_EXTERNAL_CSS_URL_RE = re.compile(r"url\(\s*(?![\"']?\s*#)[^)]*\)", re.IGNORECASE)
+
+
+def _clean_href_match(match: re.Match[str]) -> str:
+    attr_name = match.group(1)
+    raw_val = match.group(2) if match.group(2) is not None else (
+        match.group(3) if match.group(3) is not None else (match.group(4) or "")
+    )
+    decoded = re.sub(r"[\x00-\x20]+", "", html.unescape(raw_val))
+    if attr_name.lower().endswith("href") and (
+        _SAFE_FRAG_RE.match(decoded) or _SAFE_RASTER_DATA_RE.match(decoded)
+    ):
+        return match.group(0)
+    return f'{attr_name}="#"'
+
+
+def _sanitize_css_fragment(css: str) -> str:
+    cleaned = _UNSAFE_CSS_RE.sub("", css)
+    return _EXTERNAL_CSS_URL_RE.sub("none", cleaned)
+
 
 def sanitize(svg: str) -> str:
+    """Strip scripts, SMIL/event handlers, XXE/DTD declarations, and unsafe external/JS URLs."""
+    svg = re.sub(r"<\?xml\b[^>]*\?>", "", svg, flags=re.DOTALL | re.IGNORECASE)
+    svg = re.sub(r"<!DOCTYPE\b[^>]*?(?:\[.*?\]\s*)?>", "", svg, flags=re.DOTALL | re.IGNORECASE)
+    svg = re.sub(r"<!ENTITY\b[^>]*>", "", svg, flags=re.DOTALL | re.IGNORECASE)
+    svg = re.sub(r"<!--.*?-->", "", svg, flags=re.DOTALL)
     m = _SVG_EXTRACT_RE.search(svg)
-    if m:
-        svg = m.group(0)
-    svg = re.sub(r"<script\b.*?</script>", "", svg, flags=re.DOTALL | re.IGNORECASE)
-    svg = re.sub(r"<foreignObject\b.*?</foreignObject>", "", svg, flags=re.DOTALL | re.IGNORECASE)
-    svg = re.sub(r"\son\w+\s*=\s*(\"[^\"]*\"|'[^']*')", "", svg, flags=re.IGNORECASE)
-    svg = re.sub(r"(href\s*=\s*[\"'])\s*javascript:[^\"']*", r"\1#", svg, flags=re.IGNORECASE)
+    if not m:
+        return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600"></svg>'
+    svg = m.group(0)
+    # Iteratively strip nested/paired and self-closing active elements
+    for _ in range(3):
+        next_svg = _PAIRED_DANGER_RE.sub("", svg)
+        next_svg = _SINGLE_DANGER_RE.sub("", next_svg)
+        if next_svg == svg:
+            break
+        svg = next_svg
+    svg = _ANCHOR_WRAP_RE.sub("", svg)
+    while _EVENT_ATTR_RE.search(svg):
+        svg = _EVENT_ATTR_RE.sub(" ", svg)
+    svg = _HREF_ATTR_RE.sub(_clean_href_match, svg)
+    svg = re.sub(
+        r"(<style\b[^>]*>)(.*?)(</style>)",
+        lambda sm: sm.group(1) + _sanitize_css_fragment(sm.group(2)) + sm.group(3),
+        svg,
+        flags=re.DOTALL | re.IGNORECASE,
+    )
+    svg = re.sub(
+        r'(\bstyle\s*=\s*")([^"]*)(")',
+        lambda sm: sm.group(1) + _sanitize_css_fragment(sm.group(2)) + sm.group(3),
+        svg,
+        flags=re.IGNORECASE,
+    )
+    svg = re.sub(
+        r"(\bstyle\s*=\s*')([^']*)(')",
+        lambda sm: sm.group(1) + _sanitize_css_fragment(sm.group(2)) + sm.group(3),
+        svg,
+        flags=re.IGNORECASE,
+    )
     return svg
 
 
@@ -222,7 +306,7 @@ def parse_viewbox(svg: str) -> tuple[float, float, float, float]:
     return 0.0, 0.0, max(w, 100.0), max(h, 100.0)
 
 
-def _float_attr(el: ET.Element, name: str, default: float = 0.0) -> float:
+def _float_attr(el: Any, name: str, default: float = 0.0) -> float:
     raw = el.attrib.get(name, "")
     m = _NUM_RE.search(raw)
     return float(m.group(0)) if m else default
@@ -310,7 +394,7 @@ def _path_bbox(d: str) -> tuple[float, float, float, float] | None:
     return min(xs), min(ys), max(xs), max(ys)
 
 
-def _element_bbox(tag: str, el: ET.Element) -> tuple[float, float, float, float] | None:
+def _element_bbox(tag: str, el: Any) -> tuple[float, float, float, float] | None:
     if tag == "path":
         return _path_bbox(el.attrib.get("d", ""))
     if tag == "circle":
@@ -346,15 +430,15 @@ def extract_geometry_summary(svg: str, max_items: int = 38) -> str:
     lines: list[str] = [f"viewBox: {vx:.0f} {vy:.0f} {vw:.0f} {vh:.0f}"]
 
     try:
-        root = ET.fromstring(svg)
-    except ET.ParseError:
+        root = DET.fromstring(svg)
+    except DET.ParseError:
         return "\n".join(lines)
 
     shapes: list[tuple[float, str]] = []
     texts: list[str] = []
 
     def _walk(
-        el: ET.Element,
+        el: Any,
         tx: float,
         ty: float,
         sx: float,
@@ -560,7 +644,7 @@ def inject_pointed_labels(
     existing_left_ys: list[float] = []
     existing_right_ys: list[float] = []
     try:
-        root_el = ET.fromstring(svg)
+        root_el = DET.fromstring(svg)
         for t_el in root_el.iter():
             if t_el.tag.split("}")[-1].lower() != "text":
                 continue
@@ -578,7 +662,7 @@ def inject_pointed_labels(
             ty = _float_attr(t_el, "y", -1.0)
             if ty >= vy:
                 (existing_left_ys if tx < mid_x else existing_right_ys).append(ty)
-    except ET.ParseError:
+    except DET.ParseError:
         pass
 
     native_font_sizes.sort()
