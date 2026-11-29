@@ -276,3 +276,59 @@
   fill: #4338ca !important;
 }
 
+/* CSP-clean utility classes replacing inline style attributes (`style-src 'self'`) */
+.loading-dot-grid {
+  background-image: radial-gradient(#777586 0.75px, transparent 0.75px);
+  background-size: 24px 24px;
+}
+
+.vocal-eq-bar-0 {
+  animation-delay: 0s;
+}
+.vocal-eq-bar-1 {
+  animation-delay: 0.18s;
+}
+.vocal-eq-bar-2 {
+  animation-delay: 0.34s;
+}
+.vocal-eq-bar-3 {
+  animation-delay: 0.12s;
+}
+.vocal-eq-paused {
+  animation-play-state: paused;
+}
+
+.diagram-zoom-stage {
+  transform-origin: center center;
+}
+.diagram-zoom-60 {
+  transform: scale(0.6);
+}
+.diagram-zoom-80 {
+  transform: scale(0.8);
+}
+.diagram-zoom-100 {
+  transform: scale(1);
+}
+.diagram-zoom-120 {
+  transform: scale(1.2);
+}
+.diagram-zoom-140 {
+  transform: scale(1.4);
+}
+.diagram-zoom-160 {
+  transform: scale(1.6);
+}
+.diagram-zoom-180 {
+  transform: scale(1.8);
+}
+.diagram-zoom-200 {
+  transform: scale(2);
+}
+.diagram-zoom-220 {
+  transform: scale(2.2);
+}
+.diagram-zoom-225 {
+  transform: scale(2.25);
+}
+

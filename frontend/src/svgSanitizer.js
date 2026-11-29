@@ -30,6 +30,36 @@ const DISALLOWED_SVG_TAGS = new Set([
   "a",
 ]);
 
+const ALLOWED_PRESENTATION_PROPS = new Set([
+  "fill",
+  "stroke",
+  "stroke-width",
+  "stroke-dasharray",
+  "stroke-dashoffset",
+  "stroke-linecap",
+  "stroke-linejoin",
+  "stroke-miterlimit",
+  "stroke-opacity",
+  "fill-opacity",
+  "fill-rule",
+  "clip-rule",
+  "opacity",
+  "stop-color",
+  "stop-opacity",
+  "font-family",
+  "font-size",
+  "font-weight",
+  "font-style",
+  "text-anchor",
+  "dominant-baseline",
+  "letter-spacing",
+  "visibility",
+  "display",
+  "color",
+  "pointer-events",
+]);
+
+const NUMERIC_PX_PROPS = new Set(["stroke-width", "font-size", "stroke-dashoffset"]);
 const SAFE_FRAGMENT_RE = /^#[A-Za-z0-9_.:-]+$/;
 const SAFE_RASTER_DATA_RE = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=\s]+$/i;
 const UNSAFE_CSS_RE =
@@ -38,21 +68,77 @@ const EXTERNAL_CSS_URL_RE = /url\(\s*(?!["']?\s*#)[^)]*\)/gi;
 
 function sanitizeCssText(css) {
   return String(css || "")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
     .replace(UNSAFE_CSS_RE, "")
     .replace(EXTERNAL_CSS_URL_RE, "none");
 }
 
+function parseDeclarations(declBlock) {
+  const pairs = [];
+  for (const part of String(declBlock || "").split(";")) {
+    const colon = part.indexOf(":");
+    if (colon <= 0) continue;
+    const prop = part.slice(0, colon).trim().toLowerCase();
+    let val = part
+      .slice(colon + 1)
+      .replace(/!important/gi, "")
+      .trim();
+    if (!ALLOWED_PRESENTATION_PROPS.has(prop) || !val) continue;
+    if (NUMERIC_PX_PROPS.has(prop)) {
+      val = val.replace(/^([-+]?(?:\d+\.?\d*|\.\d+))px$/i, "$1");
+    }
+    pairs.push([prop, val]);
+  }
+  return pairs;
+}
+
+/**
+ * Convert SVG <style> rules into native SVG presentation attributes and remove <style> elements,
+ * keeping 100% of vector colors/strokes intact under a strict `style-src 'self'` CSP.
+ */
+function inlineSvgStylesheets(svgEl) {
+  const styleEls = Array.from(svgEl.querySelectorAll("style"));
+  for (const styleEl of styleEls) {
+    const css = sanitizeCssText(styleEl.textContent);
+    const ruleRe = /([^{}]+)\{([^{}]*)\}/g;
+    let m;
+    while ((m = ruleRe.exec(css)) !== null) {
+      const selectorGroup = m[1].trim();
+      if (!selectorGroup || selectorGroup.startsWith("@")) continue;
+      const decls = parseDeclarations(m[2]);
+      if (decls.length === 0) continue;
+
+      for (const rawSel of selectorGroup.split(",")) {
+        const sel = rawSel.trim();
+        if (!sel) continue;
+        let targets = [];
+        try {
+          targets = Array.from(svgEl.querySelectorAll(sel));
+        } catch {
+          targets = [];
+        }
+        for (const target of targets) {
+          for (const [prop, val] of decls) {
+            if (!target.hasAttribute(prop)) {
+              target.setAttribute(prop, val);
+            }
+          }
+        }
+      }
+    }
+    styleEl.remove();
+  }
+}
+
 function sanitizeSvgNodeTree(svgEl) {
+  inlineSvgStylesheets(svgEl);
+
   const nodes = [svgEl, ...Array.from(svgEl.querySelectorAll("*"))];
   for (const el of nodes) {
     const tag = el.tagName ? el.tagName.toLowerCase() : "";
-    if (el !== svgEl && DISALLOWED_SVG_TAGS.has(tag)) {
+    if (el !== svgEl && (tag === "style" || DISALLOWED_SVG_TAGS.has(tag))) {
       el.remove();
       continue;
-    }
-
-    if (tag === "style") {
-      el.textContent = sanitizeCssText(el.textContent);
     }
 
     for (const attr of Array.from(el.attributes || [])) {
@@ -77,20 +163,21 @@ function sanitizeSvgNodeTree(svgEl) {
         continue;
       }
       if (name === "style") {
-        const cleaned = sanitizeCssText(attr.value);
-        if (cleaned.trim()) {
-          el.setAttribute("style", cleaned);
-        } else {
-          el.removeAttribute("style");
+        // Inline style declarations override stylesheet defaults via presentation attributes,
+        // then remove `style="..."` so strict `style-src 'self'` CSP never blocks them.
+        const decls = parseDeclarations(sanitizeCssText(attr.value));
+        for (const [prop, val] of decls) {
+          el.setAttribute(prop, val);
         }
+        el.removeAttribute("style");
       }
     }
   }
 }
 
 /**
- * Parse SVG markup inside an inert detached DOMParser document, strip any active
- * tags/handlers/external URLs, and mount the clean <svg> node into `containerEl`.
+ * Parse SVG markup inside an inert detached DOMParser document, inline SVG presentation styles,
+ * strip any active tags/handlers/external URLs, and mount the clean <svg> into `containerEl`.
  */
 export function mountSanitizedSvg(containerEl, rawSvg) {
   if (!containerEl) return null;

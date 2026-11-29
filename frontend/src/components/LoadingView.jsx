@@ -69,13 +69,7 @@ export default function LoadingView({ topic, parentPath, isPhoto = false, previe
       {/* 65% Canvas & 35% Standby Inspector */}
       <div className="w-full flex flex-col lg:flex-row min-h-[calc(100vh-120px)] relative overflow-hidden bg-surface">
         <div className="w-full lg:w-[65%] relative flex flex-col items-center justify-center p-space-lg overflow-hidden bg-surface-container-lowest min-h-[520px]">
-          <div
-            className="absolute inset-0 opacity-[0.45] pointer-events-none"
-            style={{
-              backgroundImage: "radial-gradient(#777586 0.75px, transparent 0.75px)",
-              backgroundSize: "24px 24px",
-            }}
-          />
+          <div className="loading-dot-grid absolute inset-0 opacity-[0.45] pointer-events-none" />
 
           <div className="relative z-10 w-full max-w-md bg-surface-container-lowest/95 backdrop-blur-xl rounded-2xl border border-outline-variant/30 shadow-xl p-space-xl flex flex-col items-center">
             <div className="relative w-20 h-20 mb-space-lg flex items-center justify-center">
@@ -186,12 +180,29 @@ export default function LoadingView({ topic, parentPath, isPhoto = false, previe
                 <span>Pipeline progress</span>
                 <span className="text-primary font-semibold">{pct}%</span>
               </div>
-              <div className="w-full h-1.5 bg-surface-container rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-gradient-to-r from-primary to-secondary rounded-full transition-all duration-700"
-                  style={{ width: `${pct}%` }}
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 100 6"
+                preserveAspectRatio="none"
+                className="w-full h-1.5 rounded-full overflow-hidden block"
+              >
+                <defs>
+                  <linearGradient id="loading-pipeline-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+                    <stop offset="0%" stopColor="#2a14b4" />
+                    <stop offset="100%" stopColor="#6063ee" />
+                  </linearGradient>
+                </defs>
+                <rect x="0" y="0" width="100" height="6" className="fill-surface-container" />
+                <rect
+                  x="0"
+                  y="0"
+                  width={pct}
+                  height="6"
+                  rx="3"
+                  fill="url(#loading-pipeline-grad)"
+                  className="transition-all duration-700"
                 />
-              </div>
+              </svg>
             </div>
 
             <div className="w-full flex items-start gap-space-xs p-space-sm bg-surface-container-low rounded-lg text-left">

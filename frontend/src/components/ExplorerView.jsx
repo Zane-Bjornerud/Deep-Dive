@@ -587,7 +587,7 @@ export default function ExplorerView({
 
     const overlayGroups = Array.from(svgEl.querySelectorAll(".diagram-injected-label, .diagram-added-labels"));
     overlayGroups.forEach((g) => {
-      g.style.pointerEvents = "none";
+      g.classList.add("pointer-events-none");
     });
 
     const shapeToParts = new Map();
@@ -684,7 +684,7 @@ export default function ExplorerView({
     }
 
     overlayGroups.forEach((g) => {
-      g.style.pointerEvents = "";
+      g.classList.remove("pointer-events-none");
     });
 
     shapeToParts.forEach((partSet, shapeEl) => {
@@ -1818,11 +1818,9 @@ export default function ExplorerView({
                   onClick={handleSvgClick}
                   onDoubleClick={handleSvgDoubleClick}
                   onKeyDown={handleSvgKeyDown}
-                  style={{
-                    transform: `scale(${zoom})`,
-                    transformOrigin: "center center",
-                  }}
-                  className="diagram-svg-stage w-full transition-transform duration-150"
+                  className={`diagram-svg-stage diagram-zoom-stage diagram-zoom-${Math.round(
+                    zoom * 100
+                  )} w-full transition-transform duration-150`}
                 />
               </div>
 
@@ -1974,15 +1972,11 @@ export default function ExplorerView({
                           aria-hidden="true"
                           className="flex items-end gap-[2px] h-4 px-1.5 py-0.5 rounded-md bg-tertiary-fixed/80"
                         >
-                          {[0, 0.18, 0.34, 0.12].map((delay, bIdx) => (
+                          {[0, 1, 2, 3].map((bIdx) => (
                             <span
                               key={bIdx}
-                              style={{
-                                animationDelay: `${delay}s`,
-                                animationPlayState: vocalPlaying ? "running" : "paused",
-                              }}
-                              className={`w-[3px] h-3 rounded-full bg-tertiary ${
-                                vocalPlaying ? "vocal-eq-bar" : "opacity-45 scale-y-50"
+                              className={`w-[3px] h-3 rounded-full bg-tertiary vocal-eq-bar-${bIdx} ${
+                                vocalPlaying ? "vocal-eq-bar" : "vocal-eq-paused opacity-45 scale-y-50"
                               }`}
                             />
                           ))}
@@ -2189,14 +2183,22 @@ export default function ExplorerView({
                     </div>
 
                     {/* Progress bar */}
-                    <div className="w-full h-1.5 bg-surface-container rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-primary-container rounded-full transition-all duration-300"
-                        style={{
-                          width: `${Math.round((quizSolved.length / Math.max(1, quizOrder.length)) * 100)}%`,
-                        }}
+                    <svg
+                      aria-hidden="true"
+                      viewBox="0 0 100 6"
+                      preserveAspectRatio="none"
+                      className="w-full h-1.5 rounded-full overflow-hidden block"
+                    >
+                      <rect x="0" y="0" width="100" height="6" className="fill-surface-container" />
+                      <rect
+                        x="0"
+                        y="0"
+                        width={Math.round((quizSolved.length / Math.max(1, quizOrder.length)) * 100)}
+                        height="6"
+                        rx="3"
+                        className="fill-primary-container transition-all duration-300"
                       />
-                    </div>
+                    </svg>
 
                     <div className="rounded-2xl bg-surface-container-low p-space-md border border-primary-container/20 flex flex-col gap-1.5">
                       <span className="font-label-sm text-label-sm uppercase tracking-wider text-outline">
