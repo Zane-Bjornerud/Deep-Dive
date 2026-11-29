@@ -1,129 +1,131 @@
-# DeepDive: back-end
+# DeepDive — Back-End (`backend/`)
 
-Type a topic, get a labelled diagram. Click any part, get that part's diagram. Repeat.
+Async **Python + FastAPI** service powering topic gating, web-grounded diagram planning, **F13 Espresso** vector generation, multimodal photo-to-diagram hotspot mapping, causal failure simulation, and **Gradium** neural TTS walkthroughs.
 
-```text
-POST /diagram {topic, parent_path}
-  0. Gate     -> gemini-decision-1 (v1beta Decisions API) rejects non-topics in ~200ms
-  1. Tavily   -> 5 web sources about the topic        (grounding + citations)
-  2. Gemini 4 -> gemini-4-hydrogen ("low") structured JSON plan: parts, facts, Espresso prompt
-                 (retries once with gemini-4-neon at "medium" if JSON validation fails)
-  3. Espresso -> SVG (server-side 2 req/s semaphore)
-  4. Sanitize -> strip scripts/handlers/foreignObject, tag matching <text> with data-part="<index>"
-  5. Cache    -> LRU cache by path, return JSON
-```
+---
 
-## Run locally
+## Module Map (`backend/app/`)
+
+| File | Responsibility |
+| :--- | :--- |
+| `main.py` | FastAPI app, CORS & HTTP security headers middleware, per-IP sliding-window rate limiter, in-memory LRU caches, and all 7 HTTP endpoints. |
+| `config.py` | Reads API keys, `MODEL_IDS`, `ALLOWED_ORIGINS`, and `RATE_LIMIT_PER_MIN` strictly from environment variables. |
+| `gate.py` | `v1beta` **Gemini Decisions API** (`gemini-decision-1`) calibrated `noul` gates (`~200ms`, `0` output tokens) for both text topics (`is_diagrammable`) and uploaded images (`is_image_diagrammable`). |
+| `sources.py` | Warm `httpx.AsyncClient` wrapper around **Tavily Search API** with server-side `http(s)` URL validation and length caps. |
+| `planner.py` | **Gemini 4 Hydrogen** (`thinking_level="low"`, **Neon** `"medium"` fallback) structured planner classifying `diagram_kind` (`"physical"` vs. `"schematic"`), parts, citations, prompts, and schematic edges. |
+| `vision_planner.py` | Pure-Python `PNG`/`JPEG`/`WebP` magic-byte & dimension validator (`≤4 MB`, `≤8192px`, `≤25 MP`) + Gemini 4 multimodal `box_2d` (`[ymin, xmin, ymax, xmax]` in `0..1000`) component detector. |
+| `espresso.py` | **F13 Espresso** OpenAI-compatible SVG client behind `asyncio.Semaphore(2)` (`~2 req/s` cap) with `Retry-After` backoff on `429`/`502`/`504`. |
+| `locator.py` | Uses Gemini 4 Hydrogen + `<2 KB` SVG shape bounding-box summaries to place exact `(anchor_x, anchor_y)` pointer pins for any planned parts Espresso didn't label natively. |
+| `svg_tools.py` | `defusedxml`-backed SVG sanitizer, canonical synonym/Latin-plural label matcher, non-crossing margin callout injector, `build_photo_svg` overlay builder, `build_schematic_svg` block-and-arrow renderer, and duplicate-parent zoom cropper. |
+| `part_detail.py` | Lazy on-demand 3–4 sentence grounded breakdown for promoted native Espresso `<text>` labels. |
+| `what_if.py` | Tavily + Gemini 4 Hydrogen failure-mode simulator mapping downstream ripple effects onto sibling SVG parts. |
+| `vocal_tour.py` | Cohesive lab-partner tour script generator + **Gradium** (`gradium>=0.6.5`) `audio/wav` synthesizer with `https://*.gradium.ai` SSRF protection. |
+| `static/index.html` | Minimal zero-dependency same-origin test page served at `GET /`. |
+
+---
+
+## Run Locally
 
 ```bash
 cd backend
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env          # then paste your keys (ESPRESSO, GEMINI, TAVILY, GRADIUM) into .env
+cp .env.example .env          # paste ESPRESSO_API_KEY, GEMINI_API_KEY, TAVILY_API_KEY, GRADIUM_API_KEY
 uvicorn app.main:app --reload --port 8080
 ```
 
-Open http://localhost:8080 for the test page (type a topic, click a label, read About/Sources,
-press Dive deeper), or http://localhost:8080/docs: FastAPI generates an interactive page where you can try the endpoint.
-(Why FastAPI: request validation and those docs come free from the type hints.)
+- **Interactive Swagger / OpenAPI UI:** `http://localhost:8080/docs`
+- **Health Check:** `http://localhost:8080/health` → `{"ok": true}`
+- **Built-in Minimal Test Page:** `http://localhost:8080/`
 
-## Models (`app/config.py`)
+---
 
-`MODEL_IDS` centralizes each Gemini job and allows env-var overrides:
-- `gate` (`GEMINI_GATE_MODEL`, default `gemini-decision-1`): `v1beta` Decisions API calibrated `noul` check before calling Tavily or Espresso.
-- `plan` (`GEMINI_PLAN_MODEL` / `GEMINI_MODEL`, default `gemini-4-hydrogen`): `v1` Interactions API at `thinking_level="low"`.
-- `fallback` (`GEMINI_FALLBACK_MODEL`, default `gemini-4-neon`): One-shot retry at `thinking_level="medium"` if Hydrogen's JSON fails Pydantic validation.
+## Endpoints
 
-## API
-
-`POST /diagram`
+### 1. `POST /diagram`
+Generates an interactive SVG diagram for a root topic or recursive `"Dive deeper"` sub-part.
 
 ```json
+// Request
 { "topic": "left ventricle", "parent_path": ["human heart"] }
 ```
 
-Start with `parent_path: []`. For "Dive deeper", POST the part's `dive_deeper` object back to `/diagram` as-is.
-
-Response:
-
 ```json
+// Response
 {
   "topic": "left ventricle",
   "path": ["human heart", "left ventricle"],
-  "title": "...",
-  "summary": "Two sentences for the student.",
-  "svg": "<svg ...>...<text data-part=\"0\">Mitral valve</text>...</svg>",
+  "title": "Left Ventricle Cross-Section",
+  "summary": "Thick-walled lower left chamber that pumps oxygenated blood into the systemic aorta.",
+  "svg": "<svg ...>...</svg>",
   "parts": [
     {
       "index": 0,
       "label": "Mitral valve",
-      "description": "2-3 sentences for the side panel.",
+      "description": "3-4 grounded sentences...",
+      "lazy": false,
       "sources": [{ "title": "...", "url": "https://..." }],
       "in_svg": true,
       "dive_deeper": { "topic": "Mitral valve", "parent_path": ["human heart", "left ventricle"] }
     }
   ],
-  "svg_labels": ["every text label found in the SVG"],
+  "svg_labels": ["Mitral valve"],
   "sources": [{ "title": "...", "url": "https://..." }]
 }
 ```
 
-Front-end tip: parse and mount `svg` through a detached `DOMParser` allowlist sanitizer (`frontend/src/svgSanitizer.js`),
-add CSS `[data-part]{cursor:pointer}`, and use one click handler that reads `event.target.closest("[data-part]").dataset.part`.
-Parts with `in_svg: false` were not found in the picture: show them as buttons beside it.
+### 2. `POST /diagram-from-image`
+Validates an uploaded/pasted image (`PNG`, `JPEG`, or `WebP`), embeds the exact image inside an interactive `<svg data-photo-diagram="true">`, and attaches `box_2d` hotspots, edge pills, and Tavily citations.
 
-Expect 10 to 60 seconds per new diagram (Espresso is the slow step), so show a loading state.
-Revisiting a path is instant thanks to the cache.
+```json
+{ "image_base64": "<base64>", "mime_type": "image/jpeg", "hint": "optional caption or focus" }
+```
+
+### 3. `POST /part-detail`
+Hydrates descriptions and citations on demand when a student clicks an unplanned native Espresso `<text>` label (`lazy: true`).
+
+```json
+{ "part": "Superior vena cava", "path": ["Human heart"] }
+```
+
+### 4. `POST /what-if`
+Simulates real clinical or engineering failure cascades when `part` fails within `path`.
+
+```json
+{ "part": "Mitral valve", "path": ["Human heart"], "other_parts": ["Left atrium", "Left ventricle", "Aorta"] }
+```
+
+### 5. `POST /vocal-tour/script` & `POST /vocal-tour/speech`
+Generates a structured walkthrough script (`intro`, ordered `segments`, `outro`) and synthesizes `audio/wav` audio clips via **Gradium**.
+
+---
 
 ## Deploy to Google Cloud Run
-
-Why Cloud Run: you give it a container, it gives you an HTTPS URL, scales to zero when idle
-(so it costs nearly nothing), and keys live in Secret Manager instead of the repo.
-
-One-time setup (needs a Google Cloud project with billing on):
 
 ```bash
 gcloud auth login
 gcloud config set project YOUR_PROJECT_ID
 gcloud services enable run.googleapis.com cloudbuild.googleapis.com secretmanager.googleapis.com artifactregistry.googleapis.com
 
-# Store each key as a secret (export the four keys in your shell first)
+# Store keys in Secret Manager (never passed as plain env vars in repo)
 printf '%s' "$ESPRESSO_API_KEY" | gcloud secrets create espresso-key --data-file=-
 printf '%s' "$GEMINI_API_KEY"   | gcloud secrets create gemini-key   --data-file=-
 printf '%s' "$TAVILY_API_KEY"   | gcloud secrets create tavily-key   --data-file=-
 printf '%s' "$GRADIUM_API_KEY"  | gcloud secrets create gradium-key  --data-file=-
 
-# Let Cloud Run's default service account read them
-PROJECT_NUMBER=$(gcloud projects describe $(gcloud config get-value project) --format='value(projectNumber)')
+PROJECT_NUMBER=$(gcloud projects describe "$(gcloud config get-value project)" --format='value(projectNumber)')
 for s in espresso-key gemini-key tavily-key gradium-key; do
-  gcloud secrets add-iam-policy-binding $s \
+  gcloud secrets add-iam-policy-binding "$s" \
     --member="serviceAccount:${PROJECT_NUMBER}-compute@developer.gserviceaccount.com" \
     --role=roles/secretmanager.secretAccessor
 done
-```
 
-Deploy (run from `backend/`; Cloud Build builds the Dockerfile for you):
-
-```bash
 cd backend
 gcloud run deploy deepdive-api --source . --region europe-west1 \
   --allow-unauthenticated --timeout 300 --memory 512Mi --max-instances 3 \
   --set-secrets ESPRESSO_API_KEY=espresso-key:latest,GEMINI_API_KEY=gemini-key:latest,TAVILY_API_KEY=tavily-key:latest,GRADIUM_API_KEY=gradium-key:latest \
-  --set-env-vars ALLOWED_ORIGINS=http://localhost:5173
+  --set-env-vars "^@^ALLOWED_ORIGINS=http://localhost:5173,https://deepdive-lac.vercel.app"
 ```
 
-It prints the service URL. Later, add your deployed front-end's URL to `ALLOWED_ORIGINS`
-(use `^` as the separator for comma lists: `--set-env-vars "^@^ALLOWED_ORIGINS=http://localhost:5173,https://your-app.vercel.app"`).
-
-Notes:
-- `--max-instances 3` caps cost if someone hammers the public URL. It also keeps the cache useful,
-  since each instance has its own cache.
-- The Espresso key expires after 48 hours. Add the new one with
-  `printf '%s' "$NEW_KEY" | gcloud secrets versions add espresso-key --data-file=-`
-  and re-run the deploy command so a new revision picks it up.
-
-## Security (for the Aikido scan)
-
-- No keys in code: everything is read from env vars; `.env` is git-ignored and docker-ignored.
-- SVG is sanitised (scripts, event handlers, `javascript:` links, `foreignObject` removed) before it reaches the browser.
-- Input lengths are validated; CORS allows only listed origins; container runs as a non-root user.
+> **Rotating the 48h Espresso key:**
+> `printf '%s' "$NEW_KEY" | gcloud secrets versions add espresso-key --data-file=-` followed by re-running `gcloud run deploy` to roll out a fresh revision.
