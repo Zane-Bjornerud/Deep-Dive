@@ -222,7 +222,9 @@ All endpoints enforce strict Pydantic field bounds, CORS origin checks, security
 
 ## Security & Aikido Verification
 
-DeepDive was audited locally and continuously scanned with **Aikido Security** across code, dependencies, container config, and live domains:
+DeepDive was audited locally and continuously scanned with **Aikido Security** across code (`Repositories`), dependencies, container config, and live production domains (`Domains` — `0` critical issues, `7` findings resolved during hardening):
+
+![Aikido Security Dashboard — 0 Critical Issues, 7 Resolved](docs/aikido-dashboard.png)
 
 - **Zero Secrets in Code or Git History:** All keys load exclusively from `backend/.env` locally and **Google Secret Manager** on Cloud Run; `.env*` is excluded by both `.gitignore` and `backend/.dockerignore`.
 - **Zero `dangerouslySetInnerHTML` / `.innerHTML`:** SVGs are sanitized twice—server-side via `defusedxml` + strict tag/handler/URL stripping (`backend/app/svg_tools.py`), and client-side via an inert detached `DOMParser` allowlist that converts `<style>` rules into native SVG presentation attributes (`frontend/src/svgSanitizer.js`).

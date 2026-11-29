@@ -108,6 +108,8 @@ Rather than only highlighting text pills, `ExplorerView.jsx` binds **100% of par
 
 ## 3. Defense-in-Depth Security Model (Aikido Verified)
 
+![Aikido Security Dashboard](../docs/aikido-dashboard.png)
+
 | Threat Surface | Mitigation Implemented |
 | :--- | :--- |
 | **SVG / DOM XSS** | Dual sanitization: server `svg_tools.sanitize()` strips scripts, `foreignObject`, SMIL (`<set>`, `<animate*>`), event handlers (quoted, unquoted, slash-prefixed), and non-fragment `href`s; client `svgSanitizer.js` parses in an inert `DOMParser` document, converts `<style>`/`style=""` into allowlisted SVG presentation attributes, and mounts via `document.importNode` (**zero `dangerouslySetInnerHTML` or `.innerHTML`**). |
